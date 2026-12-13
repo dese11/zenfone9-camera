@@ -1,0 +1,40 @@
+From 230e7b92b10a87a45963a212d7816f6ed3a403a1 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 14:54:12 -0600
+Subject: [PATCH 09/39] ipa: softisp: imx766: Set default gamma and contrast
+
+With the plain 2.2 power curve the IMX766 output looks flat: lifted
+shadows and dim highlights (L* p1 16, p99 79 on a daylight floor
+scene).
+
+Use contrast 1.2 and gamma 2.6 by default. Mid grey and the floor
+level stay where they were, shadows are deeper and highlights brighter,
+which brings the global contrast close to the reference rendering.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx766.yaml | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index f3d63840..4e2a74cb 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -114,6 +114,13 @@ algorithms:
+                   -0.2767,   1.7341,  -0.4575,
+                    0.0198,  -0.6332,   1.6134 ]
+   - Adjust:
++      # Tone, T22 2026-12-11: contrast 1.2 (S-curve on linear values, pivot
++      # 0.5) with gamma 2.6 keeps mid grey (0.18 -> 0.446 vs 0.459) and the
++      # floor tile level (L* 65, reference 65) but deepens shadows
++      # (0.01 -> 0.097 vs 0.123) and opens highlights (0.8 -> 0.943 vs
++      # 0.904), towards the contrast of the reference (L* p95-p5 58.8).
++      gamma: 2.6
++      contrast: 1.2
+   - Agc:
+       relativeLuminanceTarget: 0.18
+       # Stock coarse integration ends at least 48 lines before frame end.
+-- 
+2.56.1
+

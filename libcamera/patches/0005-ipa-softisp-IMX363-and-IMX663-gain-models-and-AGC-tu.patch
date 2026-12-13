@@ -1,0 +1,165 @@
+From b0db4161b0db5cc4a61e0751a82685dce873bcf6 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:29:42 -0600
+Subject: [PATCH 05/39] ipa: softisp: IMX363 and IMX663 gain models and AGC
+ tuning (ASUS AI2202)
+
+Gain models from the stock ASUS sensor libraries: IMX363 reg = 512 - 512/gain,
+IMX663 reg = 1024 - 1024/gain, both 1x..8x, checked on hardware with manual
+gain steps. Tuning: black level 64 (RAW10), 0.18 target, driver integration
+margins (10 and 8 lines) and a 50 ms default frame cap, as for the IMX766.
+The IMX363 CCMs come from the postmarketOS libcamera package.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/libipa/camera_sensor_helper.cpp | 30 +++++++++++++++
+ src/ipa/softisp/data/imx363.yaml        | 50 +++++++++++++++++++++++++
+ src/ipa/softisp/data/imx663.yaml        | 23 ++++++++++++
+ src/ipa/softisp/data/meson.build        |  2 +
+ 4 files changed, 105 insertions(+)
+ create mode 100644 src/ipa/softisp/data/imx363.yaml
+ create mode 100644 src/ipa/softisp/data/imx663.yaml
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 1d3bab73..e137ceef 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -711,6 +711,36 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx766", CameraSensorHelperImx766)
+ 
++class CameraSensorHelperImx363 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx363()
++	{
++		/*
++		 * Stock ASUS AI2202 com.qti.sensor.imx363_d.so: reg = 512 - 512 / gain,
++		 * analogue gain clamped to 1x..8x (reg 448).
++		 */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 512, -1, 512 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx363", CameraSensorHelperImx363)
++
++class CameraSensorHelperImx663 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx663()
++	{
++		/*
++		 * Stock ASUS AI2202 com.qti.sensor.imx663_d.so: reg = 1024 - 1024 / gain,
++		 * analogue gain clamped to 1x..8x (reg 896).
++		 */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx663", CameraSensorHelperImx663)
++
+ class CameraSensorHelperOv01a10 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/softisp/data/imx363.yaml b/src/ipa/softisp/data/imx363.yaml
+new file mode 100644
+index 00000000..00d1cbbf
+--- /dev/null
++++ b/src/ipa/softisp/data/imx363.yaml
+@@ -0,0 +1,50 @@
++# SPDX-License-Identifier: CC0-1.0
++# CCMs from the postmarketOS libcamera package; AGC settings for the ASUS AI2202 ultrawide.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      blackLevel: 4096
++  - Awb:
++  - Ccm:
++      ccms:
++        - ct: 2701
++          ccm: [ 1.66951, -0.35271, -0.31679,
++                -0.33594,  1.69731, -0.36137,
++                 0.07843, -1.25185,  2.17341 ]
++        - ct: 2789
++          ccm: [ 1.74401, -0.44379, -0.30022,
++                -0.33322,  1.69889, -0.36567,
++                 0.09074, -1.27168,  2.18093 ]
++        - ct: 3025
++          ccm: [ 1.71956, -0.37493, -0.34462,
++                -0.46994,  1.83453, -0.36459,
++                 0.01838, -1.03863,  2.02024 ]
++        - ct: 4021
++          ccm: [ 1.65286, -0.42348, -0.22938,
++                -0.34752,  1.63472, -0.28719,
++                -0.02119, -0.65164,  1.67283 ]
++        - ct: 4125
++          ccm: [ 1.89736, -0.65796, -0.23941,
++                -0.36603,  1.62015, -0.25412,
++                 0.01202, -0.66114,  1.64912 ]
++        - ct: 6521
++          ccm: [ 1.64464, -0.50901, -0.13564,
++                -0.28189,  1.73169, -0.44979,
++                -0.02601, -0.51457,  1.54058 ]
++  - Adjust:
++  - Agc:
++      relativeLuminanceTarget: 0.18
++      # Driver integration margin (IMX363_EXPOSURE_MARGIN).
++      exposureMargin: 10
++      # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
++      defaultMaxFrameDuration: 50000
++      AeConstraintMode:
++        Normal:
++          upper:
++            qLo: 0.98
++            qHi: 1.0
++            yTarget: 0.98
++  - Af:
++...
+diff --git a/src/ipa/softisp/data/imx663.yaml b/src/ipa/softisp/data/imx663.yaml
+new file mode 100644
+index 00000000..4d676f4e
+--- /dev/null
++++ b/src/ipa/softisp/data/imx663.yaml
+@@ -0,0 +1,23 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      # 64 in RAW10, left-aligned.
++      blackLevel: 4096
++  - Awb:
++  - Adjust:
++  - Agc:
++      relativeLuminanceTarget: 0.18
++      # Driver integration margin (IMX663_EXPOSURE_MARGIN).
++      exposureMargin: 8
++      # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
++      defaultMaxFrameDuration: 50000
++      AeConstraintMode:
++        Normal:
++          upper:
++            qLo: 0.98
++            qHi: 1.0
++            yTarget: 0.98
++...
+diff --git a/src/ipa/softisp/data/meson.build b/src/ipa/softisp/data/meson.build
+index bd30b8fe..76622dcc 100644
+--- a/src/ipa/softisp/data/meson.build
++++ b/src/ipa/softisp/data/meson.build
+@@ -1,6 +1,8 @@
+ # SPDX-License-Identifier: CC0-1.0
+ 
+ conf_files = files([
++    'imx363.yaml',
++    'imx663.yaml',
+     'imx766.yaml',
+     'uncalibrated.yaml',
+ ])
+-- 
+2.56.1
+

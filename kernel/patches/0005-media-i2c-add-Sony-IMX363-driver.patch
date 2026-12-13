@@ -1,0 +1,1099 @@
+From f1ec02294d8eec7372dfb54b6af1804eeb5698b6 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:53:13 -0600
+Subject: [PATCH 05/24] media: i2c: add Sony IMX363 driver
+
+V4L2 driver for the Sony IMX363 12 MP sensor (rear ultrawide of the ASUS
+Zenfone 9). Register settings come from the stock camx module
+com.qti.sensormodule.imx363_d (init block and two mode blocks): 4032x3024 at
+30 fps (link 652.8 MHz) and 2016x1136 2x2 binned at 120 fps (link 560 MHz),
+4-lane D-PHY, RAW10. Exposure, analogue gain (512 / (512 - reg)), digital
+gain, VBLANK, test pattern and flips.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ .../bindings/media/i2c/sony,imx363.yaml       | 109 +++
+ drivers/media/i2c/Kconfig                     |  11 +
+ drivers/media/i2c/Makefile                    |   1 +
+ drivers/media/i2c/imx363.c                    | 918 ++++++++++++++++++
+ 4 files changed, 1039 insertions(+)
+ create mode 100644 Documentation/devicetree/bindings/media/i2c/sony,imx363.yaml
+ create mode 100644 drivers/media/i2c/imx363.c
+
+diff --git a/Documentation/devicetree/bindings/media/i2c/sony,imx363.yaml b/Documentation/devicetree/bindings/media/i2c/sony,imx363.yaml
+new file mode 100644
+index 000000000000..f80ff4b0c24c
+--- /dev/null
++++ b/Documentation/devicetree/bindings/media/i2c/sony,imx363.yaml
+@@ -0,0 +1,109 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/media/i2c/sony,imx363.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Sony IMX363 12 MP CMOS Image Sensor
++
++maintainers:
++  - Zenfone 9 mainline port <zf9-mainline@localhost>
++
++description:
++  The Sony IMX363 is a 1/2.55" 12 MP CMOS image sensor with dual-pixel phase
++  detection. It is controlled through an I2C compatible bus and sends RAW10
++  Bayer data over a 4-lane MIPI CSI-2 D-PHY interface.
++
++allOf:
++  - $ref: /schemas/media/video-interface-devices.yaml#
++
++properties:
++  compatible:
++    const: sony,imx363
++
++  reg:
++    maxItems: 1
++
++  clocks:
++    description: EXCK input clock, 19.2 MHz.
++    maxItems: 1
++
++  dovdd-supply:
++    description: Interface (1.8 V) power supply.
++
++  avdd-supply:
++    description: Analog (2.8 V) power supply.
++
++  dvdd-supply:
++    description: Digital core power supply.
++
++  reset-gpios:
++    description: GPIO connected to the XCLR pin.
++    maxItems: 1
++
++  port:
++    $ref: /schemas/graph.yaml#/$defs/port-base
++    additionalProperties: false
++
++    properties:
++      endpoint:
++        $ref: /schemas/media/video-interfaces.yaml#
++        unevaluatedProperties: false
++
++        properties:
++          data-lanes:
++            items:
++              - const: 1
++              - const: 2
++              - const: 3
++              - const: 4
++
++          link-frequencies: true
++
++        required:
++          - data-lanes
++          - link-frequencies
++
++    required:
++      - endpoint
++
++required:
++  - compatible
++  - reg
++  - clocks
++  - dovdd-supply
++  - avdd-supply
++  - dvdd-supply
++  - port
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/gpio/gpio.h>
++
++    i2c {
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        camera@1a {
++            compatible = "sony,imx363";
++            reg = <0x1a>;
++            clocks = <&cam_mclk1>;
++            dovdd-supply = <&vreg_cam_io>;
++            avdd-supply = <&vreg_cam_avdd>;
++            dvdd-supply = <&vreg_cam_dvdd>;
++            reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
++            orientation = <1>;
++            rotation = <90>;
++
++            port {
++                endpoint {
++                    remote-endpoint = <&csiphy1_ep>;
++                    data-lanes = <1 2 3 4>;
++                    link-frequencies = /bits/ 64 <652800000 560000000>;
++                };
++            };
++        };
++    };
++...
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 9397d4908aec..15f1f41f6527 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -267,6 +267,17 @@ config VIDEO_IMX355
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called imx355.
+ 
++config VIDEO_IMX363
++	tristate "Sony IMX363 sensor support"
++	depends on OF
++	select V4L2_CCI_I2C
++	help
++	  This is a Video4Linux2 sensor driver for the Sony
++	  IMX363 camera.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called imx363.
++
+ config VIDEO_IMX412
+ 	tristate "Sony IMX412 sensor support"
+ 	depends on OF
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index 26e87d7fd1cd..8fe12fd1e0b1 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -60,6 +60,7 @@ obj-$(CONFIG_VIDEO_IMX319) += imx319.o
+ obj-$(CONFIG_VIDEO_IMX334) += imx334.o
+ obj-$(CONFIG_VIDEO_IMX335) += imx335.o
+ obj-$(CONFIG_VIDEO_IMX355) += imx355.o
++obj-$(CONFIG_VIDEO_IMX363) += imx363.o
+ obj-$(CONFIG_VIDEO_IMX412) += imx412.o
+ obj-$(CONFIG_VIDEO_IMX415) += imx415.o
+ obj-$(CONFIG_VIDEO_IMX678) += imx678.o
+diff --git a/drivers/media/i2c/imx363.c b/drivers/media/i2c/imx363.c
+new file mode 100644
+index 000000000000..a5d303a6bfef
+--- /dev/null
++++ b/drivers/media/i2c/imx363.c
+@@ -0,0 +1,918 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Sony IMX363 12 MP image sensor driver
++ *
++ * Register settings come from the camera module configuration of the ASUS
++ * Zenfone 9 (AI2202) stock firmware (camx sensormodule imx363_d), decoded
++ * with the project's tools/camx-sensormodule scripts. Based on the imx471
++ * driver structure.
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++#include <media/v4l2-cci.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-subdev.h>
++
++#define IMX363_REG_MODE_SELECT		CCI_REG8(0x0100)
++#define IMX363_MODE_STANDBY		0x00
++#define IMX363_MODE_STREAMING		0x01
++
++#define IMX363_REG_CHIP_ID		CCI_REG16(0x0016)
++#define IMX363_CHIP_ID			0x0363
++
++#define IMX363_REG_ORIENTATION		CCI_REG8(0x0101)
++#define IMX363_REG_GROUP_HOLD		CCI_REG8(0x0104)
++
++#define IMX363_REG_FLL			CCI_REG16(0x0340)
++#define IMX363_FLL_MAX			0xffff
++
++#define IMX363_REG_EXPOSURE		CCI_REG16(0x0202)
++#define IMX363_EXPOSURE_MIN		4	/* stock minLineCount */
++#define IMX363_EXPOSURE_MARGIN		10
++#define IMX363_EXPOSURE_STEP		1
++
++/* Stock regToRealGain: gain = 512 / (512 - reg) */
++#define IMX363_REG_ANALOG_GAIN		CCI_REG16(0x0204)
++#define IMX363_ANA_GAIN_MIN		0
++#define IMX363_ANA_GAIN_MAX		448	/* 8x */
++#define IMX363_ANA_GAIN_DEFAULT		0
++
++#define IMX363_REG_DIG_GAIN		CCI_REG16(0x020e)
++#define IMX363_DGTL_GAIN_MIN		0x0100
++#define IMX363_DGTL_GAIN_MAX		0x0fff
++#define IMX363_DGTL_GAIN_DEFAULT	0x0100
++
++#define IMX363_REG_TEST_PATTERN		CCI_REG16(0x0600)
++
++#define IMX363_EXT_CLK			19200000
++
++/* Readout window of the stock full mode (0x0344..0x034b) */
++#define IMX363_PIXEL_ARRAY_WIDTH	4032
++#define IMX363_PIXEL_ARRAY_HEIGHT	3024
++
++/*
++ * Clocks (EXCK 19.2 MHz, stock PLL settings):
++ *   VT:  19.2 / PREPLLCK_VT_DIV(0x0305) * PLL_VT_MPY(0x0306)
++ *        / VTPXCK_DIV(0x0301) / VTSYCK_DIV(0x0303) * 4 pixels
++ *   OP:  19.2 / PREPLLCK_OP_DIV(0x030d) * PLL_OP_MPY(0x030e) Mbps per lane,
++ *        link frequency = half of it (DDR).
++ *
++ * 4032x3024: VT 19.2/3*129/3/2*4 = 550.4 Mpix/s, LLP 5880, FLL 3120 -> 30 fps
++ *            OP 19.2/3*204 = 1305.6 Mbps/lane -> 652.8 MHz
++ *            (stock resolutionData outputPixelClock 522240000 =
++ *             1305.6 * 4 lanes / 10 bits)
++ * 2016x1136: VT 19.2/3*181/5/2*4 = 463.36 Mpix/s, LLP 3144, FLL 1228
++ *            -> 120 fps; OP 19.2/3*175 = 1120 Mbps/lane -> 560 MHz
++ */
++#define IMX363_LINK_FREQ_653MHZ		652800000ULL
++#define IMX363_LINK_FREQ_560MHZ		560000000ULL
++
++static const s64 imx363_link_freqs[] = {
++	IMX363_LINK_FREQ_653MHZ,
++	IMX363_LINK_FREQ_560MHZ,
++};
++
++static const char * const imx363_supply_names[] = {
++	"dovdd",
++	"avdd",
++	"dvdd",
++};
++
++static const char * const imx363_test_pattern_menu[] = {
++	"Disabled",
++	"Solid Colour",
++	"Eight Vertical Colour Bars",
++	"Colour Bars With Fade to Grey",
++	"Pseudorandom Sequence (PN9)",
++};
++
++/*
++ * Bayer order for each flip state. The stock init sets 0x0101 = 0x03 (H and
++ * V mirror); the native order is assumed to be RGGB as on other Sony sensors.
++ */
++static const u32 imx363_bayer_codes[] = {
++	MEDIA_BUS_FMT_SRGGB10_1X10,
++	MEDIA_BUS_FMT_SGRBG10_1X10,
++	MEDIA_BUS_FMT_SGBRG10_1X10,
++	MEDIA_BUS_FMT_SBGGR10_1X10,
++};
++
++/* Stock camx imx363_d block 14 */
++static const struct cci_reg_sequence imx363_init_regs[] = {
++	{ CCI_REG8(0x0136), 0x13 },
++	{ CCI_REG8(0x0137), 0x33 },
++	{ CCI_REG8(0x40c2), 0x02 },
++	{ CCI_REG8(0x40c3), 0x02 },
++	{ CCI_REG8(0x0b05), 0x00 },
++	{ CCI_REG8(0x0b06), 0x00 },
++	{ CCI_REG8(0x31a3), 0x00 },
++	{ CCI_REG8(0x720a), 0x24 },
++	{ CCI_REG8(0x720b), 0x89 },
++	{ CCI_REG8(0x720c), 0x85 },
++	{ CCI_REG8(0x720d), 0xa1 },
++	{ CCI_REG8(0x720e), 0x6e },
++	{ CCI_REG8(0x729c), 0x59 },
++	{ CCI_REG8(0x817c), 0xff },
++	{ CCI_REG8(0x817d), 0x80 },
++	{ CCI_REG8(0x9348), 0x96 },
++	{ CCI_REG8(0x934b), 0x8c },
++	{ CCI_REG8(0x934c), 0x82 },
++	{ CCI_REG8(0x9353), 0xaa },
++	{ CCI_REG8(0x9354), 0xaa },
++};
++
++/* Stock camx imx363_d block 1 */
++static const struct cci_reg_sequence imx363_mode_4032x3024_regs[] = {
++	{ CCI_REG8(0x0112), 0x0a },
++	{ CCI_REG8(0x0113), 0x0a },
++	{ CCI_REG8(0x0114), 0x03 },
++	{ CCI_REG8(0x0220), 0x00 },
++	{ CCI_REG8(0x0221), 0x11 },
++	{ CCI_REG8(0x0340), 0x0c },
++	{ CCI_REG8(0x0341), 0x30 },
++	{ CCI_REG8(0x0342), 0x16 },
++	{ CCI_REG8(0x0343), 0xf8 },
++	{ CCI_REG8(0x0381), 0x01 },
++	{ CCI_REG8(0x0383), 0x01 },
++	{ CCI_REG8(0x0385), 0x01 },
++	{ CCI_REG8(0x0387), 0x01 },
++	{ CCI_REG8(0x0900), 0x00 },
++	{ CCI_REG8(0x0901), 0x11 },
++	{ CCI_REG8(0x30f4), 0x01 },
++	{ CCI_REG8(0x30f5), 0xf4 },
++	{ CCI_REG8(0x30f6), 0x00 },
++	{ CCI_REG8(0x30f7), 0x14 },
++	{ CCI_REG8(0x31a0), 0x00 },
++	{ CCI_REG8(0x31a5), 0x00 },
++	{ CCI_REG8(0x31a6), 0x00 },
++	{ CCI_REG8(0x560f), 0x64 },
++	{ CCI_REG8(0x5856), 0x08 },
++	{ CCI_REG8(0x58d0), 0x10 },
++	{ CCI_REG8(0x734a), 0x01 },
++	{ CCI_REG8(0x734f), 0x2b },
++	{ CCI_REG8(0x7441), 0x55 },
++	{ CCI_REG8(0x7914), 0x03 },
++	{ CCI_REG8(0x7928), 0x04 },
++	{ CCI_REG8(0x7929), 0x04 },
++	{ CCI_REG8(0x793f), 0x03 },
++	{ CCI_REG8(0xbc7b), 0x18 },
++	{ CCI_REG8(0x0344), 0x00 },
++	{ CCI_REG8(0x0345), 0x00 },
++	{ CCI_REG8(0x0346), 0x00 },
++	{ CCI_REG8(0x0347), 0x00 },
++	{ CCI_REG8(0x0348), 0x0f },
++	{ CCI_REG8(0x0349), 0xbf },
++	{ CCI_REG8(0x034a), 0x0b },
++	{ CCI_REG8(0x034b), 0xcf },
++	{ CCI_REG8(0x034c), 0x0f },
++	{ CCI_REG8(0x034d), 0xc0 },
++	{ CCI_REG8(0x034e), 0x0b },
++	{ CCI_REG8(0x034f), 0xd0 },
++	{ CCI_REG8(0x0408), 0x00 },
++	{ CCI_REG8(0x0409), 0x00 },
++	{ CCI_REG8(0x040a), 0x00 },
++	{ CCI_REG8(0x040b), 0x00 },
++	{ CCI_REG8(0x040c), 0x0f },
++	{ CCI_REG8(0x040d), 0xc0 },
++	{ CCI_REG8(0x040e), 0x0b },
++	{ CCI_REG8(0x040f), 0xd0 },
++	{ CCI_REG8(0x0301), 0x03 },
++	{ CCI_REG8(0x0303), 0x02 },
++	{ CCI_REG8(0x0305), 0x03 },
++	{ CCI_REG8(0x0306), 0x00 },
++	{ CCI_REG8(0x0307), 0x81 },
++	{ CCI_REG8(0x0309), 0x0a },
++	{ CCI_REG8(0x030b), 0x01 },
++	{ CCI_REG8(0x030d), 0x03 },
++	{ CCI_REG8(0x030e), 0x00 },
++	{ CCI_REG8(0x030f), 0xcc },
++	{ CCI_REG8(0x0310), 0x01 },
++	{ CCI_REG8(0x3040), 0x01 },
++};
++
++/* Stock camx imx363_d block 6 */
++static const struct cci_reg_sequence imx363_mode_2016x1136_regs[] = {
++	{ CCI_REG8(0x0112), 0x0a },
++	{ CCI_REG8(0x0113), 0x0a },
++	{ CCI_REG8(0x0114), 0x03 },
++	{ CCI_REG8(0x0220), 0x00 },
++	{ CCI_REG8(0x0221), 0x11 },
++	{ CCI_REG8(0x0340), 0x04 },
++	{ CCI_REG8(0x0341), 0xcc },
++	{ CCI_REG8(0x0342), 0x0c },
++	{ CCI_REG8(0x0343), 0x48 },
++	{ CCI_REG8(0x0381), 0x01 },
++	{ CCI_REG8(0x0383), 0x01 },
++	{ CCI_REG8(0x0385), 0x01 },
++	{ CCI_REG8(0x0387), 0x01 },
++	{ CCI_REG8(0x0900), 0x01 },
++	{ CCI_REG8(0x0901), 0x22 },
++	{ CCI_REG8(0x30f4), 0x02 },
++	{ CCI_REG8(0x30f5), 0x58 },
++	{ CCI_REG8(0x30f6), 0x00 },
++	{ CCI_REG8(0x30f7), 0x14 },
++	{ CCI_REG8(0x31a0), 0x00 },
++	{ CCI_REG8(0x31a5), 0x00 },
++	{ CCI_REG8(0x31a6), 0x00 },
++	{ CCI_REG8(0x560f), 0xff },
++	{ CCI_REG8(0x5856), 0x08 },
++	{ CCI_REG8(0x58d0), 0x10 },
++	{ CCI_REG8(0x734a), 0x01 },
++	{ CCI_REG8(0x734f), 0x2b },
++	{ CCI_REG8(0x7441), 0x55 },
++	{ CCI_REG8(0x7914), 0x03 },
++	{ CCI_REG8(0x7928), 0x04 },
++	{ CCI_REG8(0x7929), 0x04 },
++	{ CCI_REG8(0x793f), 0x03 },
++	{ CCI_REG8(0xbc7b), 0x18 },
++	{ CCI_REG8(0x0344), 0x00 },
++	{ CCI_REG8(0x0345), 0x00 },
++	{ CCI_REG8(0x0346), 0x01 },
++	{ CCI_REG8(0x0347), 0x78 },
++	{ CCI_REG8(0x0348), 0x0f },
++	{ CCI_REG8(0x0349), 0xbf },
++	{ CCI_REG8(0x034a), 0x0a },
++	{ CCI_REG8(0x034b), 0x57 },
++	{ CCI_REG8(0x034c), 0x07 },
++	{ CCI_REG8(0x034d), 0xe0 },
++	{ CCI_REG8(0x034e), 0x04 },
++	{ CCI_REG8(0x034f), 0x70 },
++	{ CCI_REG8(0x0408), 0x00 },
++	{ CCI_REG8(0x0409), 0x00 },
++	{ CCI_REG8(0x040a), 0x00 },
++	{ CCI_REG8(0x040b), 0x00 },
++	{ CCI_REG8(0x040c), 0x07 },
++	{ CCI_REG8(0x040d), 0xe0 },
++	{ CCI_REG8(0x040e), 0x04 },
++	{ CCI_REG8(0x040f), 0x70 },
++	{ CCI_REG8(0x0301), 0x05 },
++	{ CCI_REG8(0x0303), 0x02 },
++	{ CCI_REG8(0x0305), 0x03 },
++	{ CCI_REG8(0x0306), 0x00 },
++	{ CCI_REG8(0x0307), 0xb5 },
++	{ CCI_REG8(0x0309), 0x0a },
++	{ CCI_REG8(0x030b), 0x01 },
++	{ CCI_REG8(0x030d), 0x03 },
++	{ CCI_REG8(0x030e), 0x00 },
++	{ CCI_REG8(0x030f), 0xaf },
++	{ CCI_REG8(0x0310), 0x01 },
++	{ CCI_REG8(0x3008), 0x00 },
++	{ CCI_REG8(0x0350), 0x01 },
++	{ CCI_REG8(0x3040), 0x01 },
++};
++
++struct imx363_mode {
++	u32 width;
++	u32 height;
++	u32 fll;
++	u32 llp;
++	u64 pixel_rate;
++	unsigned int link_freq_index;
++	struct v4l2_rect crop;
++	const struct cci_reg_sequence *regs;
++	unsigned int num_regs;
++};
++
++static const struct imx363_mode imx363_modes[] = {
++	{
++		.width = 4032,
++		.height = 3024,
++		.fll = 3120,
++		.llp = 5880,
++		.pixel_rate = 550400000,
++		.link_freq_index = 0,
++		.crop = { 0, 0, 4032, 3024 },
++		.regs = imx363_mode_4032x3024_regs,
++		.num_regs = ARRAY_SIZE(imx363_mode_4032x3024_regs),
++	},
++	{
++		.width = 2016,
++		.height = 1136,
++		.fll = 1228,
++		.llp = 3144,
++		.pixel_rate = 463360000,
++		.link_freq_index = 1,
++		.crop = { 0, 376, 4032, 2272 },
++		.regs = imx363_mode_2016x1136_regs,
++		.num_regs = ARRAY_SIZE(imx363_mode_2016x1136_regs),
++	},
++};
++
++struct imx363 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++
++	struct clk *xclk;
++	struct gpio_desc *reset_gpio;
++	struct regulator_bulk_data supplies[ARRAY_SIZE(imx363_supply_names)];
++
++	struct v4l2_ctrl_handler ctrls;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *pixel_rate;
++	struct v4l2_ctrl *vblank;
++	struct v4l2_ctrl *hblank;
++	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *hflip;
++	struct v4l2_ctrl *vflip;
++
++	unsigned long link_freq_bitmap;
++};
++
++static inline struct imx363 *to_imx363(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct imx363, sd);
++}
++
++static const struct imx363_mode *
++imx363_find_mode(u32 width, u32 height)
++{
++	return v4l2_find_nearest_size(imx363_modes, ARRAY_SIZE(imx363_modes),
++				      width, height, width, height);
++}
++
++static u32 imx363_get_format_code(struct imx363 *imx363)
++{
++	unsigned int i = (imx363->vflip->val ? 2 : 0) |
++			 (imx363->hflip->val ? 1 : 0);
++
++	return imx363_bayer_codes[i];
++}
++
++static int imx363_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct imx363 *imx363 = container_of(ctrl->handler, struct imx363,
++					     ctrls);
++	struct v4l2_subdev_state *state =
++		v4l2_subdev_get_locked_active_state(&imx363->sd);
++	const struct v4l2_mbus_framefmt *fmt =
++		v4l2_subdev_state_get_format(state, 0);
++	int ret = 0;
++
++	if (ctrl->id == V4L2_CID_VBLANK) {
++		s64 max = fmt->height + ctrl->val - IMX363_EXPOSURE_MARGIN;
++
++		ret = __v4l2_ctrl_modify_range(imx363->exposure,
++					       imx363->exposure->minimum, max,
++					       imx363->exposure->step,
++					       min_t(s64, imx363->exposure->val,
++						     max));
++		if (ret)
++			return ret;
++	}
++
++	if (!pm_runtime_get_if_in_use(imx363->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_LINK_FREQ:
++	case V4L2_CID_PIXEL_RATE:
++	case V4L2_CID_HBLANK:
++		break;
++	case V4L2_CID_EXPOSURE:
++		cci_write(imx363->regmap, IMX363_REG_GROUP_HOLD, 1, &ret);
++		cci_write(imx363->regmap, IMX363_REG_EXPOSURE, ctrl->val, &ret);
++		cci_write(imx363->regmap, IMX363_REG_GROUP_HOLD, 0, &ret);
++		break;
++	case V4L2_CID_ANALOGUE_GAIN:
++		cci_write(imx363->regmap, IMX363_REG_GROUP_HOLD, 1, &ret);
++		cci_write(imx363->regmap, IMX363_REG_ANALOG_GAIN, ctrl->val,
++			  &ret);
++		cci_write(imx363->regmap, IMX363_REG_GROUP_HOLD, 0, &ret);
++		break;
++	case V4L2_CID_DIGITAL_GAIN:
++		cci_write(imx363->regmap, IMX363_REG_DIG_GAIN, ctrl->val, &ret);
++		break;
++	case V4L2_CID_VBLANK:
++		cci_write(imx363->regmap, IMX363_REG_GROUP_HOLD, 1, &ret);
++		cci_write(imx363->regmap, IMX363_REG_FLL,
++			  fmt->height + ctrl->val, &ret);
++		cci_write(imx363->regmap, IMX363_REG_GROUP_HOLD, 0, &ret);
++		break;
++	case V4L2_CID_TEST_PATTERN:
++		cci_write(imx363->regmap, IMX363_REG_TEST_PATTERN, ctrl->val,
++			  &ret);
++		break;
++	case V4L2_CID_HFLIP:
++	case V4L2_CID_VFLIP:
++		cci_write(imx363->regmap, IMX363_REG_ORIENTATION,
++			  imx363->hflip->val | imx363->vflip->val << 1, &ret);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	pm_runtime_put(imx363->dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops imx363_ctrl_ops = {
++	.s_ctrl = imx363_set_ctrl,
++};
++
++static void imx363_update_controls(struct imx363 *imx363,
++				   const struct imx363_mode *mode)
++{
++	s64 hblank = mode->llp - mode->width;
++
++	__v4l2_ctrl_s_ctrl(imx363->link_freq, mode->link_freq_index);
++	__v4l2_ctrl_s_ctrl_int64(imx363->pixel_rate, mode->pixel_rate);
++	__v4l2_ctrl_modify_range(imx363->hblank, hblank, hblank, 1, hblank);
++	__v4l2_ctrl_modify_range(imx363->vblank, mode->fll - mode->height,
++				 IMX363_FLL_MAX - mode->height, 1,
++				 mode->fll - mode->height);
++}
++
++static int imx363_enum_mbus_code(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index > 0)
++		return -EINVAL;
++
++	code->code = imx363_get_format_code(to_imx363(sd));
++
++	return 0;
++}
++
++static int imx363_enum_frame_size(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	struct imx363 *imx363 = to_imx363(sd);
++
++	if (fse->index >= ARRAY_SIZE(imx363_modes) ||
++	    fse->code != imx363_get_format_code(imx363))
++		return -EINVAL;
++
++	fse->min_width = imx363_modes[fse->index].width;
++	fse->max_width = fse->min_width;
++	fse->min_height = imx363_modes[fse->index].height;
++	fse->max_height = fse->min_height;
++
++	return 0;
++}
++
++static int imx363_set_pad_format(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_format *fmt)
++{
++	struct imx363 *imx363 = to_imx363(sd);
++	const struct imx363_mode *mode;
++
++	mode = imx363_find_mode(fmt->format.width, fmt->format.height);
++
++	fmt->format.code = imx363_get_format_code(imx363);
++	fmt->format.width = mode->width;
++	fmt->format.height = mode->height;
++	fmt->format.field = V4L2_FIELD_NONE;
++	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
++	fmt->format.ycbcr_enc = V4L2_YCBCR_ENC_601;
++	fmt->format.quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->format.xfer_func = V4L2_XFER_FUNC_NONE;
++
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++	*v4l2_subdev_state_get_crop(state, 0) = mode->crop;
++
++	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE)
++		imx363_update_controls(imx363, mode);
++
++	return 0;
++}
++
++static int imx363_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state,
++				struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++		sel->r = *v4l2_subdev_state_get_crop(state, 0);
++		return 0;
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = IMX363_PIXEL_ARRAY_WIDTH;
++		sel->r.height = IMX363_PIXEL_ARRAY_HEIGHT;
++		return 0;
++	}
++
++	return -EINVAL;
++}
++
++static int imx363_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.format = {
++			.width = imx363_modes[0].width,
++			.height = imx363_modes[0].height,
++		},
++	};
++
++	return imx363_set_pad_format(sd, state, &fmt);
++}
++
++static int imx363_identify(struct imx363 *imx363)
++{
++	u64 val;
++	int ret;
++
++	ret = cci_read(imx363->regmap, IMX363_REG_CHIP_ID, &val, NULL);
++	if (ret)
++		return dev_err_probe(imx363->dev, ret,
++				     "failed to read chip id\n");
++
++	if (val != IMX363_CHIP_ID)
++		return dev_err_probe(imx363->dev, -ENODEV,
++				     "chip id mismatch: 0x%04llx\n", val);
++
++	return 0;
++}
++
++static int imx363_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct imx363 *imx363 = to_imx363(sd);
++	const struct v4l2_mbus_framefmt *fmt;
++	const struct imx363_mode *mode;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(imx363->dev);
++	if (ret)
++		return ret;
++
++	fmt = v4l2_subdev_state_get_format(state, 0);
++	mode = imx363_find_mode(fmt->width, fmt->height);
++
++	ret = cci_multi_reg_write(imx363->regmap, imx363_init_regs,
++				  ARRAY_SIZE(imx363_init_regs), NULL);
++	if (ret)
++		goto err_put;
++
++	ret = cci_multi_reg_write(imx363->regmap, mode->regs, mode->num_regs,
++				  NULL);
++	if (ret)
++		goto err_put;
++
++	ret = __v4l2_ctrl_handler_setup(&imx363->ctrls);
++	if (ret)
++		goto err_put;
++
++	ret = cci_write(imx363->regmap, IMX363_REG_MODE_SELECT,
++			IMX363_MODE_STREAMING, NULL);
++	if (ret)
++		goto err_put;
++
++	__v4l2_ctrl_grab(imx363->hflip, true);
++	__v4l2_ctrl_grab(imx363->vflip, true);
++
++	return 0;
++
++err_put:
++	dev_err(imx363->dev, "failed to start streaming: %d\n", ret);
++	pm_runtime_put(imx363->dev);
++	return ret;
++}
++
++static int imx363_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct imx363 *imx363 = to_imx363(sd);
++	int ret;
++
++	ret = cci_write(imx363->regmap, IMX363_REG_MODE_SELECT,
++			IMX363_MODE_STANDBY, NULL);
++	if (ret)
++		dev_err(imx363->dev, "failed to stop streaming: %d\n", ret);
++
++	__v4l2_ctrl_grab(imx363->hflip, false);
++	__v4l2_ctrl_grab(imx363->vflip, false);
++
++	pm_runtime_put(imx363->dev);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops imx363_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops imx363_pad_ops = {
++	.enum_mbus_code = imx363_enum_mbus_code,
++	.enum_frame_size = imx363_enum_frame_size,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = imx363_set_pad_format,
++	.get_selection = imx363_get_selection,
++	.enable_streams = imx363_enable_streams,
++	.disable_streams = imx363_disable_streams,
++};
++
++static const struct v4l2_subdev_ops imx363_subdev_ops = {
++	.video = &imx363_video_ops,
++	.pad = &imx363_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops imx363_internal_ops = {
++	.init_state = imx363_init_state,
++};
++
++static int imx363_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct imx363 *imx363 = to_imx363(sd);
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(imx363->supplies),
++				    imx363->supplies);
++	if (ret) {
++		dev_err(dev, "failed to enable regulators: %d\n", ret);
++		return ret;
++	}
++
++	usleep_range(1000, 2000);
++
++	ret = clk_prepare_enable(imx363->xclk);
++	if (ret) {
++		dev_err(dev, "failed to enable clock: %d\n", ret);
++		goto err_regulators;
++	}
++
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(imx363->reset_gpio, 0);
++	usleep_range(10000, 12000);
++
++	return 0;
++
++err_regulators:
++	regulator_bulk_disable(ARRAY_SIZE(imx363->supplies), imx363->supplies);
++	return ret;
++}
++
++static int imx363_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct imx363 *imx363 = to_imx363(sd);
++
++	gpiod_set_value_cansleep(imx363->reset_gpio, 1);
++	clk_disable_unprepare(imx363->xclk);
++	regulator_bulk_disable(ARRAY_SIZE(imx363->supplies), imx363->supplies);
++
++	return 0;
++}
++
++static int imx363_init_controls(struct imx363 *imx363)
++{
++	const struct imx363_mode *mode = &imx363_modes[0];
++	struct v4l2_ctrl_handler *hdl = &imx363->ctrls;
++	struct v4l2_fwnode_device_properties props;
++	s64 hblank = mode->llp - mode->width;
++	int ret;
++
++	ret = v4l2_fwnode_device_parse(imx363->dev, &props);
++	if (ret)
++		return ret;
++
++	v4l2_ctrl_handler_init(hdl, 13);
++
++	imx363->link_freq =
++		v4l2_ctrl_new_int_menu(hdl, &imx363_ctrl_ops,
++				       V4L2_CID_LINK_FREQ,
++				       ARRAY_SIZE(imx363_link_freqs) - 1,
++				       mode->link_freq_index,
++				       imx363_link_freqs);
++	imx363->pixel_rate =
++		v4l2_ctrl_new_std(hdl, &imx363_ctrl_ops, V4L2_CID_PIXEL_RATE,
++				  1, mode->pixel_rate, 1, mode->pixel_rate);
++	imx363->hblank = v4l2_ctrl_new_std(hdl, &imx363_ctrl_ops,
++					   V4L2_CID_HBLANK, hblank, hblank, 1,
++					   hblank);
++	imx363->vblank = v4l2_ctrl_new_std(hdl, &imx363_ctrl_ops,
++					   V4L2_CID_VBLANK,
++					   mode->fll - mode->height,
++					   IMX363_FLL_MAX - mode->height, 1,
++					   mode->fll - mode->height);
++	imx363->exposure =
++		v4l2_ctrl_new_std(hdl, &imx363_ctrl_ops, V4L2_CID_EXPOSURE,
++				  IMX363_EXPOSURE_MIN,
++				  mode->fll - IMX363_EXPOSURE_MARGIN,
++				  IMX363_EXPOSURE_STEP,
++				  mode->fll - IMX363_EXPOSURE_MARGIN);
++	v4l2_ctrl_new_std(hdl, &imx363_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  IMX363_ANA_GAIN_MIN, IMX363_ANA_GAIN_MAX, 1,
++			  IMX363_ANA_GAIN_DEFAULT);
++	v4l2_ctrl_new_std(hdl, &imx363_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
++			  IMX363_DGTL_GAIN_MIN, IMX363_DGTL_GAIN_MAX, 1,
++			  IMX363_DGTL_GAIN_DEFAULT);
++	v4l2_ctrl_new_std_menu_items(hdl, &imx363_ctrl_ops,
++				     V4L2_CID_TEST_PATTERN,
++				     ARRAY_SIZE(imx363_test_pattern_menu) - 1,
++				     0, 0, imx363_test_pattern_menu);
++	/* Stock orientation: both mirrors on (0x0101 = 0x03). */
++	imx363->hflip = v4l2_ctrl_new_std(hdl, &imx363_ctrl_ops,
++					  V4L2_CID_HFLIP, 0, 1, 1, 1);
++	imx363->vflip = v4l2_ctrl_new_std(hdl, &imx363_ctrl_ops,
++					  V4L2_CID_VFLIP, 0, 1, 1, 1);
++
++	v4l2_ctrl_new_fwnode_properties(hdl, &imx363_ctrl_ops, &props);
++
++	if (hdl->error) {
++		ret = hdl->error;
++		v4l2_ctrl_handler_free(hdl);
++		return ret;
++	}
++
++	imx363->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	imx363->pixel_rate->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	imx363->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	imx363->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++	imx363->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	imx363->sd.ctrl_handler = hdl;
++
++	return 0;
++}
++
++static int imx363_parse_endpoint(struct imx363 *imx363)
++{
++	struct v4l2_fwnode_endpoint bus_cfg = {
++		.bus_type = V4L2_MBUS_CSI2_DPHY,
++	};
++	struct fwnode_handle *ep;
++	int ret;
++
++	ep = fwnode_graph_get_next_endpoint(dev_fwnode(imx363->dev), NULL);
++	if (!ep)
++		return dev_err_probe(imx363->dev, -ENXIO, "no endpoint\n");
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
++	fwnode_handle_put(ep);
++	if (ret)
++		return dev_err_probe(imx363->dev, ret,
++				     "failed to parse endpoint\n");
++
++	if (bus_cfg.bus.mipi_csi2.num_data_lanes != 4) {
++		ret = dev_err_probe(imx363->dev, -EINVAL,
++				    "only 4 data lanes are supported\n");
++		goto out;
++	}
++
++	ret = v4l2_link_freq_to_bitmap(imx363->dev, bus_cfg.link_frequencies,
++				       bus_cfg.nr_of_link_frequencies,
++				       imx363_link_freqs,
++				       ARRAY_SIZE(imx363_link_freqs),
++				       &imx363->link_freq_bitmap);
++out:
++	v4l2_fwnode_endpoint_free(&bus_cfg);
++	return ret;
++}
++
++static int imx363_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct imx363 *imx363;
++	unsigned int i;
++	int ret;
++
++	imx363 = devm_kzalloc(dev, sizeof(*imx363), GFP_KERNEL);
++	if (!imx363)
++		return -ENOMEM;
++
++	imx363->dev = dev;
++
++	ret = imx363_parse_endpoint(imx363);
++	if (ret)
++		return ret;
++
++	imx363->regmap = devm_cci_regmap_init_i2c(client, 16);
++	if (IS_ERR(imx363->regmap))
++		return dev_err_probe(dev, PTR_ERR(imx363->regmap),
++				     "failed to init CCI regmap\n");
++
++	imx363->xclk = devm_v4l2_sensor_clk_get(dev, NULL);
++	if (IS_ERR(imx363->xclk))
++		return dev_err_probe(dev, PTR_ERR(imx363->xclk),
++				     "failed to get clock\n");
++	if (clk_get_rate(imx363->xclk) != IMX363_EXT_CLK)
++		return dev_err_probe(dev, -EINVAL,
++				     "unsupported clock rate %lu\n",
++				     clk_get_rate(imx363->xclk));
++
++	for (i = 0; i < ARRAY_SIZE(imx363_supply_names); i++)
++		imx363->supplies[i].supply = imx363_supply_names[i];
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(imx363->supplies),
++				      imx363->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get regulators\n");
++
++	imx363->reset_gpio = devm_gpiod_get_optional(dev, "reset",
++						     GPIOD_OUT_HIGH);
++	if (IS_ERR(imx363->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(imx363->reset_gpio),
++				     "failed to get reset gpio\n");
++
++	v4l2_i2c_subdev_init(&imx363->sd, client, &imx363_subdev_ops);
++
++	ret = imx363_power_on(dev);
++	if (ret)
++		return ret;
++
++	ret = imx363_identify(imx363);
++	if (ret)
++		goto err_power_off;
++
++	ret = imx363_init_controls(imx363);
++	if (ret)
++		goto err_power_off;
++
++	imx363->sd.internal_ops = &imx363_internal_ops;
++	imx363->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	imx363->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	imx363->pad.flags = MEDIA_PAD_FL_SOURCE;
++
++	ret = media_entity_pads_init(&imx363->sd.entity, 1, &imx363->pad);
++	if (ret)
++		goto err_ctrls;
++
++	imx363->sd.state_lock = imx363->ctrls.lock;
++	ret = v4l2_subdev_init_finalize(&imx363->sd);
++	if (ret)
++		goto err_entity;
++
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++
++	ret = v4l2_async_register_subdev_sensor(&imx363->sd);
++	if (ret)
++		goto err_pm;
++
++	pm_runtime_idle(dev);
++
++	return 0;
++
++err_pm:
++	pm_runtime_disable(dev);
++	pm_runtime_set_suspended(dev);
++	v4l2_subdev_cleanup(&imx363->sd);
++err_entity:
++	media_entity_cleanup(&imx363->sd.entity);
++err_ctrls:
++	v4l2_ctrl_handler_free(&imx363->ctrls);
++err_power_off:
++	imx363_power_off(dev);
++	return ret;
++}
++
++static void imx363_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct imx363 *imx363 = to_imx363(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&imx363->ctrls);
++
++	pm_runtime_disable(&client->dev);
++	if (!pm_runtime_status_suspended(&client->dev)) {
++		imx363_power_off(&client->dev);
++		pm_runtime_set_suspended(&client->dev);
++	}
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(imx363_pm_ops, imx363_power_off,
++				 imx363_power_on, NULL);
++
++static const struct of_device_id imx363_of_match[] = {
++	{ .compatible = "sony,imx363" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, imx363_of_match);
++
++static struct i2c_driver imx363_driver = {
++	.driver = {
++		.name = "imx363",
++		.of_match_table = imx363_of_match,
++		.pm = pm_ptr(&imx363_pm_ops),
++	},
++	.probe = imx363_probe,
++	.remove = imx363_remove,
++};
++module_i2c_driver(imx363_driver);
++
++MODULE_DESCRIPTION("Sony IMX363 image sensor driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+

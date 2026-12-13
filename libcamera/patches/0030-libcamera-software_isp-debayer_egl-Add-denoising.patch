@@ -1,0 +1,280 @@
+From c0551ac3cd8a78a70fb000d6b5348d41d58110bb Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:20:52 -0600
+Subject: [PATCH 30/39] libcamera: software_isp: debayer_egl: Add denoising
+
+The GPU debayer decimates the sensor image by sampling one RAW pixel per
+output pixel and demosaicing it from its 3x3 neighbourhood. When the
+output is much smaller than the sensor (1024x768 out of 4096x3072), the
+other RAW pixels are thrown away, and the noise of a single pixel ends up
+in the output, as well as aliasing.
+
+Add a denoise strength to both Bayer shaders. It blends the demosaiced
+pixel with the mean of each colour over the RAW pixels that the output
+pixel covers: 4x4 RAW pixels (16 texture fetches) when the output is
+decimated by 3 or more, 2x2 otherwise. The quad luminance at the centre
+used for sharpening comes from the same mean, so that sharpening works on
+the denoised signal.
+
+The strength comes from a new DebayerParams field. A strength of 0, the
+default, skips the code path and keeps the output bit-identical.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ .../internal/software_isp/debayer_params.h    |  1 +
+ src/libcamera/shaders/bayer_1x_packed.frag    | 52 +++++++++++++++++++
+ src/libcamera/shaders/bayer_unpacked.frag     | 46 ++++++++++++++++
+ src/libcamera/software_isp/debayer.cpp        |  9 ++++
+ src/libcamera/software_isp/debayer_egl.cpp    | 12 ++++-
+ src/libcamera/software_isp/debayer_egl.h      |  3 ++
+ 6 files changed, 122 insertions(+), 1 deletion(-)
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 562f13f0..bbb9e881 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -27,6 +27,7 @@ struct DebayerParams {
+ 	float contrastExp = 1.0;
+ 	float sharpness = 0.0;
+ 	float sharpnessThreshold = 0.0;
++	float denoise = 0.0;
+ 	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
+ 
+ 	/**
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index 3b19df98..2e78714a 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -80,6 +80,12 @@ uniform float sharpness;
+ uniform float sharpness_threshold;
+ uniform float sharpness_step;
+ 
++/*
++ * Denoise: blend the demosaiced pixel with the mean of each colour over the
++ * RAW pixels that the output pixel covers. denoise = 0 disables it.
++ */
++uniform float denoise;
++
+ #if defined(APPLY_LSC)
+ uniform sampler2D lsc_tex;
+ #endif
+@@ -107,6 +113,39 @@ float raw_quad(vec2 p)
+ 		       raw_pixel(p + vec2(0.0, 1.0)) + raw_pixel(p + vec2(1.0, 1.0)));
+ }
+ 
++/*
++ * Sum the colours of the 2x2 Bayer quad whose red pixel is at p, as
++ * (R, G0 + G1, B).
++ */
++vec3 raw_quad_rgb(vec2 p)
++{
++	p = clamp(p, vec2(0.0), tex_size - 2.0);
++	return vec3(raw_pixel(p),
++		    raw_pixel(p + vec2(1.0, 0.0)) + raw_pixel(p + vec2(0.0, 1.0)),
++		    raw_pixel(p + vec2(1.0, 1.0)));
++}
++
++/*
++ * Mean R, G, B of the RAW pixels covered by the output pixel at p: 2x2 quads
++ * aligned on the red pixels, 4x4 RAW pixels when the output is decimated by 3
++ * or more, 2x2 otherwise.
++ */
++vec3 raw_bin(vec2 p)
++{
++	if (sharpness_step >= 3.0) {
++		vec2 q = p - 2.0;
++		q -= mod(q + tex_bayer_first_red, 2.0);
++		vec3 sum = raw_quad_rgb(q) + raw_quad_rgb(q + vec2(2.0, 0.0)) +
++			   raw_quad_rgb(q + vec2(0.0, 2.0)) +
++			   raw_quad_rgb(q + vec2(2.0, 2.0));
++		return sum * vec3(0.25, 0.125, 0.25);
++	} else {
++		vec2 q = p - 1.0;
++		q -= mod(q + tex_bayer_first_red, 2.0);
++		return raw_quad_rgb(q) * vec3(1.0, 0.5, 1.0);
++	}
++}
++
+ /*
+  * Add the high-pass of the quad luminance, as a neutral detail in the
+  * white-balanced space. qc and qn are the centre and neighbour quad means,
+@@ -272,6 +311,17 @@ void main(void)
+ 			vec3(patterns.y, C, patterns.x) :
+ 			vec3(patterns.wz, C));
+ 
++	/*
++	 * Denoise. The quad luminance at the centre, used for sharpening, is
++	 * taken from the same mean.
++	 */
++	float qbin = 0.0;
++	if (denoise > 0.0) {
++		vec3 bin = raw_bin(center_pixel);
++		rgb = mix(rgb, bin, denoise);
++		qbin = 0.25 * (bin.r + bin.g + bin.g + bin.b);
++	}
++
+ 	/*
+ 	 * \todo: Black level normalising, AWB and digital gain could be
+ 	 * reworked into a single multiplication.
+@@ -292,6 +342,8 @@ void main(void)
+ 	if (sharpness > 0.0) {
+ 		float s = floor(sharpness_step + 0.5);
+ 		float qc = raw_quad(center_pixel);
++		if (denoise > 0.0)
++			qc = mix(qc, qbin, denoise);
+ 		float qn = 0.25 * (raw_quad(center_pixel + vec2(s, 0.0)) +
+ 				   raw_quad(center_pixel - vec2(s, 0.0)) +
+ 				   raw_quad(center_pixel + vec2(0.0, s)) +
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index 40f6efc8..b453eb18 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -38,6 +38,7 @@ uniform float           contrastExp;
+ uniform float           sharpness;
+ uniform float           sharpness_threshold;
+ uniform float           sharpness_step;
++uniform float           denoise;
+ uniform vec2            tex_step;
+ uniform float           stride_factor;
+ 
+@@ -75,6 +76,37 @@ float raw_quad(vec2 c, vec2 o)
+  * gain the LSC gain at this position. The detail is cored by a threshold
+  * that follows the shot noise and limited to avoid dark halos.
+  */
++/*
++ * Sum the colours of the 2x2 Bayer quad whose red pixel is at offset o from
++ * c, as (R, G0 + G1, B).
++ */
++vec3 raw_quad_rgb(vec2 c, vec2 o)
++{
++    return vec3(raw_pixel(c, o),
++                raw_pixel(c, o + vec2(1.0, 0.0)) + raw_pixel(c, o + vec2(0.0, 1.0)),
++                raw_pixel(c, o + vec2(1.0, 1.0)));
++}
++
++/*
++ * Mean R, G, B of the RAW pixels covered by the output pixel at c, whose
++ * position in pixels offset by the first red pixel is p: 2x2 quads aligned on
++ * the red pixels, 4x4 RAW pixels when the output is decimated by 3 or more,
++ * 2x2 otherwise.
++ */
++vec3 raw_bin(vec2 c, vec2 p)
++{
++    if (sharpness_step >= 3.0) {
++        vec2 o = vec2(-2.0) - mod(p - 2.0, 2.0);
++        vec3 sum = raw_quad_rgb(c, o) + raw_quad_rgb(c, o + vec2(2.0, 0.0)) +
++                   raw_quad_rgb(c, o + vec2(0.0, 2.0)) +
++                   raw_quad_rgb(c, o + vec2(2.0, 2.0));
++        return sum * vec3(0.25, 0.125, 0.25);
++    } else {
++        vec2 o = vec2(-1.0) - mod(p - 1.0, 2.0);
++        return raw_quad_rgb(c, o) * vec3(1.0, 0.5, 1.0);
++    }
++}
++
+ vec3 apply_sharpen(vec3 rgb, float qc, float qn, float gain)
+ {
+     float k = 4.0 / (1.0 / awb.r + 2.0 / awb.g + 1.0 / awb.b) *
+@@ -187,6 +219,18 @@ void main(void) {
+             vec3(PATTERN.w, C, PATTERN.z) :
+             vec3(PATTERN.yx, C));
+ 
++    /*
++     * Denoise: blend with the mean of each colour over the RAW pixels that
++     * the output pixel covers. The quad luminance at the centre, used for
++     * sharpening, is taken from the same mean.
++     */
++    float qbin = 0.0;
++    if (denoise > 0.0) {
++        vec3 bin = raw_bin(center.xy, floor(center.zw));
++        rgb = mix(rgb, bin, denoise);
++        qbin = 0.25 * (bin.r + bin.g + bin.g + bin.b);
++    }
++
+     /*
+      * \todo: Black level normalising, AWB and digital gain could be
+      * reworked into a single multiplication.
+@@ -204,6 +248,8 @@ void main(void) {
+     if (sharpness > 0.0) {
+         float s = floor(sharpness_step + 0.5);
+         float qc = raw_quad(center.xy, vec2(0.0));
++        if (denoise > 0.0)
++            qc = mix(qc, qbin, denoise);
+         float qn = 0.25 * (raw_quad(center.xy, vec2(s, 0.0)) +
+                            raw_quad(center.xy, vec2(-s, 0.0)) +
+                            raw_quad(center.xy, vec2(0.0, s)) +
+diff --git a/src/libcamera/software_isp/debayer.cpp b/src/libcamera/software_isp/debayer.cpp
+index 7add39b5..79e36466 100644
+--- a/src/libcamera/software_isp/debayer.cpp
++++ b/src/libcamera/software_isp/debayer.cpp
+@@ -56,6 +56,15 @@ namespace libcamera {
+  * signal level
+  */
+ 
++/**
++ * \var DebayerParams::denoise
++ * \brief Strength of the denoising, from 0.0 (disabled) to 1.0
++ *
++ * The demosaiced pixel is blended, by this amount, with the mean of each
++ * colour over the RAW pixels that the output pixel covers. Only the GPU
++ * debayer implements denoising.
++ */
++
+ /**
+  * \var DebayerParams::kLscGridSize
+  * \brief Number of lens shading grid areas in one direction
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index ba3d9cef..53ac2c24 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -111,6 +111,7 @@ int DebayerEGL::getShaderVariableLocations(void)
+ 	sharpnessUniformDataIn_ = glGetUniformLocation(programId_, "sharpness");
+ 	sharpnessThresholdUniformDataIn_ = glGetUniformLocation(programId_, "sharpness_threshold");
+ 	sharpnessStepUniformDataIn_ = glGetUniformLocation(programId_, "sharpness_step");
++	denoiseUniformDataIn_ = glGetUniformLocation(programId_, "denoise");
+ 
+ 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
+ 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
+@@ -461,7 +462,10 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	glUniform1f(textureUniformStrideFactor_, Stride);
+ 	glUniformMatrix4fv(textureUniformProjMatrix_, 1, GL_FALSE, projMatrix);
+ 
+-	/* RAW pixels between two adjacent output pixels, for sharpening. */
++	/*
++	 * RAW pixels between two adjacent output pixels, for sharpening and
++	 * denoising.
++	 */
+ 	glUniform1f(sharpnessStepUniformDataIn_, 1.0f / scale);
+ 
+ 	LOG(Debayer, Debug) << "vertexIn " << attributeVertex_ << " textureIn " << attributeTexture_
+@@ -522,6 +526,12 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	LOG(Debayer, Debug) << " sharpness " << params.sharpness
+ 			    << " threshold " << params.sharpnessThreshold;
+ 
++	/*
++	 * Denoising
++	 */
++	glUniform1f(denoiseUniformDataIn_, params.denoise);
++	LOG(Debayer, Debug) << " denoise " << params.denoise;
++
+ 	return;
+ }
+ 
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index 004d416a..26cf5510 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -124,6 +124,9 @@ private:
+ 	GLint sharpnessThresholdUniformDataIn_;
+ 	GLint sharpnessStepUniformDataIn_;
+ 
++	/* Denoising */
++	GLint denoiseUniformDataIn_;
++
+ 	Size nativeOutputSize_;
+ 	Rectangle window_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+-- 
+2.56.1
+

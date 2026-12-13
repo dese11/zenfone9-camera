@@ -1,0 +1,32 @@
+From a2a67b20b3d2de146a4e29fd37326c022ada8285 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:49:17 -0600
+Subject: [PATCH 15/24] media: qcom: camss: csid-680: select C-PHY in
+ CSI2_RX_CFG0
+
+csid-680 never set the PHY type field (bit 24) of CSI2_RX_CFG0, so a C-PHY
+sensor was received as D-PHY and no frame reached the RDI. Set it from
+phy_sel as csid-gen3 does. Tested on SM8475 (Zenfone 9) with the IMX766 on
+CSIPHY0, three trios.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/camss/camss-csid-680.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-csid-680.c b/drivers/media/platform/qcom/camss/camss-csid-680.c
+index 345a67c8fb94..5a835ff320e8 100644
+--- a/drivers/media/platform/qcom/camss/camss-csid-680.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-680.c
+@@ -192,6 +192,7 @@ static void __csid_configure_rx(struct csid_device *csid,
+ 	camss = csid->camss;
+ 	val = (phy->lane_cnt - 1) << CSI2_RX_CFG0_NUM_ACTIVE_LANES;
+ 	val |= phy->lane_assign << CSI2_RX_CFG0_DL0_INPUT_SEL;
++	val |= phy->phy_sel << CSI2_RX_CFG0_PHY_TYPE_SEL;
+ 
+ 	if (camss->tpg && csid->tpg_linked &&
+ 	    camss->tpg[phy->csiphy_id].testgen.mode != TPG_PAYLOAD_MODE_DISABLED) {
+-- 
+2.56.1
+

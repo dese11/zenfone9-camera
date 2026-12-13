@@ -1,0 +1,181 @@
+From 98ccc03d143fd02a0007ce9dc4fa172f97a809aa Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:58:33 -0600
+Subject: [PATCH 10/24] arm64: dts: qcom: sm8475-asus-ai2202: add the IMX766
+ and IMX663 cameras
+
+Rear main IMX766 on CCI0 master 0 at 0x29, CSIPHY0 three-trio C-PHY; front
+IMX663 on CCI1 master 0 at 0x1a, CSIPHY3 4-lane D-PHY. Addresses and IDs come
+from the stock camx module slave info. The two extra IMX766 rails (pm8010i
+l6, pm8010j l5) stay on until the sensor driver handles them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ .../boot/dts/qcom/sm8475-asus-ai2202.dts      | 97 +++++++++++++++++++
+ devices/ai2202/kernel.config                  |  2 +
+ 2 files changed, 99 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+index bc8ae7b1e4e9..ac546f658d6f 100644
+--- a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
++++ b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+@@ -5,6 +5,7 @@
+ 
+ /dts-v1/;
+ 
++#include <dt-bindings/media/video-interfaces.h>
+ #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+ #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+ #include "sm8475.dtsi"
+@@ -416,6 +417,8 @@ vreg_l6i_1p8: ldo6 {
+ 			regulator-min-microvolt = <1800000>;
+ 			regulator-max-microvolt = <1800000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			/* IMX766 extra rail, not handled by the sensor driver yet */
++			regulator-always-on;
+ 		};
+ 
+ 		/* IMX766 actuator */
+@@ -453,6 +456,8 @@ vreg_l5j_2p8: ldo5 {
+ 			regulator-min-microvolt = <2800000>;
+ 			regulator-max-microvolt = <2800000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			/* IMX766 extra rail, not handled by the sensor driver yet */
++			regulator-always-on;
+ 		};
+ 
+ 		/* camera I/O (DOVDD) for all sensors and EEPROMs */
+@@ -480,6 +485,17 @@ &camss {
+ 	status = "okay";
+ 
+ 	ports {
++		/* CSIPHY0: rear main IMX766, three-trio C-PHY */
++		port@0 {
++			reg = <0>;
++
++			camss_csiphy0_ep: endpoint {
++				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
++				data-lanes = <0 1 2>;
++				remote-endpoint = <&imx766_ep>;
++			};
++		};
++
+ 		/* CSIPHY1: rear ultrawide IMX363 */
+ 		port@1 {
+ 			reg = <1>;
+@@ -490,6 +506,17 @@ camss_csiphy1_ep: endpoint {
+ 				remote-endpoint = <&imx363_ep>;
+ 			};
+ 		};
++
++		/* CSIPHY3: front IMX663 */
++		port@3 {
++			reg = <3>;
++
++			camss_csiphy3_ep: endpoint {
++				clock-lanes = <7>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&imx663_ep>;
++			};
++		};
+ 	};
+ };
+ 
+@@ -501,6 +528,42 @@ &cci0 {
+ 	status = "okay";
+ };
+ 
++/* CCI0 master 0: rear main */
++&cci0_i2c0 {
++	clock-frequency = <400000>;
++
++	camera@29 {
++		compatible = "sony,imx766";
++		reg = <0x29>;
++
++		clocks = <&camcc CAM_CC_MCLK0_CLK>;
++		clock-names = "xclk";
++		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
++		pinctrl-0 = <&cam_mclk0_default &cam_rst0_default>;
++		pinctrl-names = "default";
++
++		avdd-supply = <&vreg_l3i_2p8>;
++		dvdd-supply = <&vreg_l1i_1p1>;
++		dovdd-supply = <&vreg_l6j_1p8>;
++
++		/* stock sensor-position yaw 180 (rear), roll 90 */
++		orientation = <1>;
++		rotation = <90>;
++
++		port {
++			imx766_ep: endpoint {
++				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
++				data-lanes = <0 1 2>;
++				link-frequencies = /bits/ 64 <573600000 370800000 406800000>;
++				remote-endpoint = <&camss_csiphy0_ep>;
++			};
++		};
++	};
++};
++
+ /* CCI0 master 1: rear ultrawide */
+ &cci0_i2c1 {
+ 	clock-frequency = <400000>;
+@@ -543,6 +606,40 @@ &cci1 {
+ 	status = "okay";
+ };
+ 
++/* CCI1 master 0: front */
++&cci1_i2c0 {
++	clock-frequency = <400000>;
++
++	camera@1a {
++		compatible = "sony,imx663";
++		reg = <0x1a>;
++
++		clocks = <&camcc CAM_CC_MCLK3_CLK>;
++		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		reset-gpios = <&tlmm 120 GPIO_ACTIVE_LOW>;
++		pinctrl-0 = <&cam_mclk3_default &cam_rst3_default>;
++		pinctrl-names = "default";
++
++		avdd-supply = <&vreg_l4j_2p8>;
++		dvdd-supply = <&vreg_l1j_1p1>;
++		dovdd-supply = <&vreg_l6j_1p8>;
++
++		/* stock sensor-position yaw 0 (front), roll 270 */
++		orientation = <0>;
++		rotation = <270>;
++
++		port {
++			imx663_ep: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <624000000 470400000 249600000>;
++				remote-endpoint = <&camss_csiphy3_ep>;
++			};
++		};
++	};
++};
++
+ &gpi_dma0 {
+ 	status = "okay";
+ };
+diff --git a/devices/ai2202/kernel.config b/devices/ai2202/kernel.config
+index 57b2ec61036b..1303060b72bb 100644
+--- a/devices/ai2202/kernel.config
++++ b/devices/ai2202/kernel.config
+@@ -147,3 +147,5 @@ CONFIG_SM_CAMCC_8450=y
+ CONFIG_I2C_QCOM_CCI=y
+ CONFIG_VIDEO_QCOM_CAMSS=y
+ CONFIG_VIDEO_IMX363=y
++CONFIG_VIDEO_IMX663=y
++CONFIG_VIDEO_IMX766=y
+-- 
+2.56.1
+

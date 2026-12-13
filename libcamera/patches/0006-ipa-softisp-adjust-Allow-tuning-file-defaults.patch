@@ -1,0 +1,100 @@
+From 9f99941881e73a4bd8362ab021194a42884df273 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 14:53:05 -0600
+Subject: [PATCH 06/39] ipa: softisp: adjust: Allow tuning file defaults
+
+The gamma, contrast and saturation knobs always start at fixed values
+(2.2, 1.0, 1.0), so a sensor that needs a different rendering only gets
+it when the application sets the controls, which most applications
+(and PipeWire/WirePlumber) never do.
+
+Read optional "gamma", "contrast" and "saturation" keys from the Adjust
+tuning data and use them as the defaults reported in the ControlInfo
+and applied at configure time. Without the keys the behaviour is
+unchanged. Saturation is still only honoured when a CCM is available.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/algorithms/adjust.cpp | 29 ++++++++++++++++++++-------
+ src/ipa/softisp/algorithms/adjust.h   |  6 ++++++
+ 2 files changed, 28 insertions(+), 7 deletions(-)
+
+diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
+index 56e2cf0e..7e967cb6 100644
+--- a/src/ipa/softisp/algorithms/adjust.cpp
++++ b/src/ipa/softisp/algorithms/adjust.cpp
+@@ -24,24 +24,39 @@ constexpr float kDefaultSaturation = 1.0f;
+ 
+ LOG_DEFINE_CATEGORY(IPASoftIspAdjust)
+ 
+-int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
++int Adjust::init(IPAContext &context, const ValueNode &tuningData)
+ {
++	/*
++	 * The tuning file may override the default gamma, contrast and
++	 * saturation, so that a sensor gets a sensible rendering without the
++	 * application having to set the controls.
++	 */
++	defaultGamma_ = tuningData["gamma"].get<float>(kDefaultGamma);
++	defaultContrast_ = tuningData["contrast"].get<float>();
++	defaultSaturation_ = tuningData["saturation"].get<float>();
++
+ 	context.ctrlMap[&controls::Gamma] =
+-		ControlInfo(0.1f, 10.0f, kDefaultGamma);
++		ControlInfo(0.1f, 10.0f, defaultGamma_);
+ 	context.ctrlMap[&controls::Contrast] =
+-		ControlInfo(0.0f, 2.0f, kDefaultContrast);
++		ControlInfo(0.0f, 2.0f, defaultContrast_.value_or(kDefaultContrast));
+ 	if (context.ccmEnabled)
+ 		context.ctrlMap[&controls::Saturation] =
+-			ControlInfo(0.0f, 2.0f, kDefaultSaturation);
++			ControlInfo(0.0f, 2.0f,
++				    defaultSaturation_.value_or(kDefaultSaturation));
++	else if (defaultSaturation_)
++		LOG(IPASoftIspAdjust, Warning)
++			<< "Saturation requires a colour correction matrix, ignoring";
++
+ 	return 0;
+ }
+ 
+ int Adjust::configure(IPAContext &context,
+ 		      [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+-	context.activeState.knobs.gamma = kDefaultGamma;
+-	context.activeState.knobs.contrast = std::optional<float>();
+-	context.activeState.knobs.saturation = std::optional<float>();
++	context.activeState.knobs.gamma = defaultGamma_;
++	context.activeState.knobs.contrast = defaultContrast_;
++	context.activeState.knobs.saturation =
++		context.ccmEnabled ? defaultSaturation_ : std::optional<float>();
+ 
+ 	return 0;
+ }
+diff --git a/src/ipa/softisp/algorithms/adjust.h b/src/ipa/softisp/algorithms/adjust.h
+index 1acf7cdf..74c270ee 100644
+--- a/src/ipa/softisp/algorithms/adjust.h
++++ b/src/ipa/softisp/algorithms/adjust.h
+@@ -7,6 +7,8 @@
+ 
+ #pragma once
+ 
++#include <optional>
++
+ #include "libcamera/internal/matrix.h"
+ 
+ #include <libipa/interpolator.h>
+@@ -43,6 +45,10 @@ public:
+ 
+ private:
+ 	void applySaturation(Matrix<float, 3, 3> &ccm, float saturation);
++
++	float defaultGamma_ = kDefaultGamma;
++	std::optional<float> defaultContrast_;
++	std::optional<float> defaultSaturation_;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+-- 
+2.56.1
+

@@ -1,0 +1,121 @@
+From 5d400fcff9d4c9ce201736225d797e2942bb810b Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:34:08 -0600
+Subject: [PATCH 24/39] ipa: softisp: ai2202: Start AWB from measured grey
+ world gains
+
+The grey world AWB starts from unity colour gains when the tuning file
+has no colourGains curve, and only moves 20 % of the way to the grey
+world result every fourth frame. After two seconds of streaming the
+gains are still 10-13 % short, so the first frames, and the 40-frame
+captures of the ISP bench, came out green under white LED light (main
+camera floor R/G 0.95, B/G 0.93 against 1.00/0.98 on a Pixel 10 Pro
+photo of the same scene).
+
+Add colourGains curves for the IMX766, IMX363 and IMX663 measured from
+the bench sessions, so that AWB starts within a few percent of its
+converged value. The curve keys are the colour temperatures that
+estimateCCT() returns for the raw means, as the grey world algorithm
+uses them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx363.yaml | 19 +++++++++++++++++++
+ src/ipa/softisp/data/imx663.yaml | 19 +++++++++++++++++++
+ src/ipa/softisp/data/imx766.yaml | 19 +++++++++++++++++++
+ 3 files changed, 57 insertions(+)
+
+diff --git a/src/ipa/softisp/data/imx363.yaml b/src/ipa/softisp/data/imx363.yaml
+index 39802915..cbaf151d 100644
+--- a/src/ipa/softisp/data/imx363.yaml
++++ b/src/ipa/softisp/data/imx363.yaml
+@@ -7,6 +7,25 @@ algorithms:
+   - BlackLevel:
+       blackLevel: 4096
+   - Awb:
++      # Grey world gains measured on the AI2202 bench sessions (T22 round 4,
++      # statistics over the whole frame), against the colour temperature
++      # that libipa estimateCCT() gives for the same RAW means:
++      #   daylight 4491 K: R 2.13 B 2.11, white LED 4605 K: R 2.30 B 2.09,
++      #   dusk 4992 K: R 2.38 B 1.86.
++      # The grey world algorithm only uses this curve for the gains it
++      # starts from (at 5000 K) and for manual ColourTemperature. Without
++      # it AWB started from unity gains and, at its fixed speed (0.2 every
++      # 4th frame), was still 10-13 % short after 2 s: every first-second
++      # frame, and the 40-frame bench captures, were off balance (green
++      # under white LED light). Note that
++      # estimateCCT() on raw camera means spans only ~4500-5500 K for
++      # daylight, dusk and LED light alike, so these are not true
++      # Kelvin values.
++      colourGains:
++        - ct: 4550
++          gains: [ 2.21, 2.10 ]
++        - ct: 5000
++          gains: [ 2.38, 1.86 ]
+   - Lsc:
+       # Radial table, T22 (2026-12-11).
+       # Round 1: measured luminance falloff corrected at 60 % (cap 3.0) and
+diff --git a/src/ipa/softisp/data/imx663.yaml b/src/ipa/softisp/data/imx663.yaml
+index a378695e..80c1f295 100644
+--- a/src/ipa/softisp/data/imx663.yaml
++++ b/src/ipa/softisp/data/imx663.yaml
+@@ -7,6 +7,25 @@ algorithms:
+       # 64 in RAW10, left-aligned.
+       blackLevel: 4096
+   - Awb:
++      # Grey world gains measured on the AI2202 bench sessions (T22 round 4,
++      # statistics over the whole frame), against the colour temperature
++      # that libipa estimateCCT() gives for the same RAW means:
++      #   daylight 4896 K: R 2.31 B 1.90, white LED 4914 K: R 2.37 B 1.90,
++      #   dusk 5477 K: R 2.56 B 1.69.
++      # The grey world algorithm only uses this curve for the gains it
++      # starts from (at 5000 K) and for manual ColourTemperature. Without
++      # it AWB started from unity gains and, at its fixed speed (0.2 every
++      # 4th frame), was still 10-13 % short after 2 s: every first-second
++      # frame, and the 40-frame bench captures, were off balance (green
++      # under white LED light). Note that
++      # estimateCCT() on raw camera means spans only ~4500-5500 K for
++      # daylight, dusk and LED light alike, so these are not true
++      # Kelvin values.
++      colourGains:
++        - ct: 4900
++          gains: [ 2.34, 1.90 ]
++        - ct: 5500
++          gains: [ 2.56, 1.69 ]
+   - Lsc:
+       # Radial table, T22 2026-12-11, from a capture of a white ceiling:
+       # - luminance: measured falloff (-1.1 EV at the corner), corrected at
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index 245a6b25..72bd69dc 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -7,6 +7,25 @@ algorithms:
+       # Stock imx766_d sensorDriverData: 64 in RAW10, left-aligned here.
+       blackLevel: 4096
+   - Awb:
++      # Grey world gains measured on the AI2202 bench sessions (T22 round 4,
++      # statistics over the whole frame), against the colour temperature
++      # that libipa estimateCCT() gives for the same RAW means:
++      #   daylight 4576 K: R 1.94 B 1.95, white LED 4638 K: R 2.08 B 1.97,
++      #   dusk 5199 K: R 2.18 B 1.71, dark 5301 K: R 2.12 B 1.66.
++      # The grey world algorithm only uses this curve for the gains it
++      # starts from (at 5000 K) and for manual ColourTemperature. Without
++      # it AWB started from unity gains and, at its fixed speed (0.2 every
++      # 4th frame), was still 10-13 % short after 2 s: every first-second
++      # frame, and the 40-frame bench captures, were off balance (green
++      # under white LED light). Note that
++      # estimateCCT() on raw camera means spans only ~4500-5500 K for
++      # daylight, dusk and LED light alike, so these are not true
++      # Kelvin values.
++      colourGains:
++        - ct: 4600
++          gains: [ 2.01, 1.96 ]
++        - ct: 5250
++          gains: [ 2.15, 1.69 ]
+   - Lsc:
+       # Radial table for the full-FoV 2x2 binned mode (T22, 2026-12-11).
+       # Round 1: cos^4 luminance falloff of the 23.8 mm (35 mm eq.) lens
+-- 
+2.56.1
+

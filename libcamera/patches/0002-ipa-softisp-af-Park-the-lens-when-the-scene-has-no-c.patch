@@ -1,0 +1,90 @@
+From a563b15cf168141d00ce03ef61808779b8e6d7fd Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:06:57 -0600
+Subject: [PATCH 02/39] ipa: softisp: af: Park the lens when the scene has no
+ contrast
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/algorithms/af.cpp | 21 +++++++++++++++++++++
+ src/ipa/softisp/algorithms/af.h   |  3 +++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/src/ipa/softisp/algorithms/af.cpp b/src/ipa/softisp/algorithms/af.cpp
+index 1faf26ba..42e2a203 100644
+--- a/src/ipa/softisp/algorithms/af.cpp
++++ b/src/ipa/softisp/algorithms/af.cpp
+@@ -40,6 +40,8 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
+ 	settleFrames_ = tuningData["settleFrames"].get<uint32_t>(settleFrames_);
+ 	dropRatio_ = tuningData["dropRatio"].get<double>(dropRatio_);
+ 	rescanRatio_ = tuningData["rescanRatio"].get<double>(rescanRatio_);
++	minContrast_ = tuningData["minContrast"].get<double>(minContrast_);
++	defaultPosition_ = tuningData["defaultPosition"].get<int32_t>(defaultPosition_);
+ 
+ 	const auto it = context.lensControls.find(V4L2_CID_FOCUS_ABSOLUTE);
+ 	if (it == context.lensControls.end()) {
+@@ -123,6 +125,7 @@ void Af::startScan(uint32_t frame)
+ 	scanStep_ = coarseStep_;
+ 	scanEnd_ = maxPosition_;
+ 	bestFocus_ = 0.0;
++	minFocus_ = 0.0;
+ 	bestPosition_ = minPosition_;
+ 	position_ = minPosition_;
+ 	moveFrame_ = frame;
+@@ -139,6 +142,20 @@ void Af::moveTo(IPAContext &context, uint32_t frame, int32_t position)
+ 
+ void Af::finishScan(IPAContext &context, uint32_t frame)
+ {
++	if (state_ == State::Coarse && bestFocus_ < minFocus_ * minContrast_) {
++		/* Too little contrast (dark or flat scene): park the lens. */
++		LOG(IPASoftIspAf, Debug)
++			<< "No focus peak (" << minFocus_ << ".." << bestFocus_
++			<< "), using position " << defaultPosition_;
++		bestPosition_ = defaultPosition_;
++		state_ = State::Focused;
++		moveTo(context, frame, bestPosition_);
++		focusedValue_ = 0.0;
++		changedCount_ = 0;
++		stableCount_ = 0;
++		return;
++	}
++
+ 	if (state_ == State::Coarse) {
+ 		/* Fine sweep around the best coarse position. */
+ 		state_ = State::Fine;
+@@ -202,6 +219,10 @@ void Af::process(IPAContext &context, const uint32_t frame,
+ 		LOG(IPASoftIspAf, Debug)
+ 			<< "position " << position_ << " focus " << focus;
+ 
++		if (state_ == State::Coarse &&
++		    (minFocus_ == 0.0 || focus < minFocus_))
++			minFocus_ = focus;
++
+ 		if (focus > bestFocus_) {
+ 			bestFocus_ = focus;
+ 			bestPosition_ = position_;
+diff --git a/src/ipa/softisp/algorithms/af.h b/src/ipa/softisp/algorithms/af.h
+index a7d8e89d..d14098ed 100644
+--- a/src/ipa/softisp/algorithms/af.h
++++ b/src/ipa/softisp/algorithms/af.h
+@@ -46,6 +46,8 @@ private:
+ 	uint32_t settleFrames_ = 5;
+ 	double dropRatio_ = 0.7;
+ 	double rescanRatio_ = 0.35;
++	double minContrast_ = 1.3;
++	int32_t defaultPosition_ = 0;
+ 	unsigned int rescanStableCount_ = 3;
+ 
+ 	bool enabled_ = false;
+@@ -58,6 +60,7 @@ private:
+ 
+ 	int32_t bestPosition_ = 0;
+ 	double bestFocus_ = 0.0;
++	double minFocus_ = 0.0;
+ 	int32_t scanEnd_ = 0;
+ 	int32_t scanStep_ = 0;
+ 
+-- 
+2.56.1
+

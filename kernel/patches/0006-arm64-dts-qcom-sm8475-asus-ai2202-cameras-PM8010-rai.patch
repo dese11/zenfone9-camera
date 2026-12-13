@@ -1,0 +1,370 @@
+From 8c2231d55c638e15b549b96d4019384e6d9d0e61 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:53:13 -0600
+Subject: [PATCH 06/24] arm64: dts: qcom: sm8475-asus-ai2202: cameras: PM8010
+ rails, CCI, CAMSS, IMX363
+
+Add the SM8475 CAMSS node (from the liuqin port), the two PM8010 camera
+PMICs (pmic-id i/j, voltages from the stock rpmh-regulator and cam-sensor
+nodes), CCI0/CCI1, MCLK and reset pins, and the IMX363 rear ultrawide on
+CCI0 master 1 at 0x1a, CSIPHY1. Cameras are built in.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ .../boot/dts/qcom/sm8475-asus-ai2202.dts      | 223 ++++++++++++++++++
+ arch/arm64/boot/dts/qcom/sm8475.dtsi          |  84 +++++++
+ devices/ai2202/kernel.config                  |   7 +
+ 3 files changed, 314 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+index 173853315cad..bc8ae7b1e4e9 100644
+--- a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
++++ b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+@@ -361,6 +361,186 @@ vreg_l7e: ldo7 {
+ 			regulator-always-on;
+ 		};
+ 	};
++
++	/*
++	 * PM8010 camera PMICs (RPMh "ldoi*", "ldoj*"). Voltages from the stock
++	 * rpmh-regulator nodes and the cam-sensor rgltr-*-voltage limits.
++	 */
++	regulators-3 {
++		compatible = "qcom,pm8010-rpmh-regulators";
++		qcom,pmic-id = "i";
++
++		/* IMX766 DVDD (stock "cam_vio", 1.0-1.2 V) */
++		vreg_l1i_1p1: ldo1 {
++			regulator-name = "pm8010i_l1";
++			regulator-min-microvolt = <1104000>;
++			regulator-max-microvolt = <1104000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX363 DVDD (stock 0.952-1.144 V) */
++		vreg_l2i_1p05: ldo2 {
++			regulator-name = "pm8010i_l2";
++			regulator-min-microvolt = <1050000>;
++			regulator-max-microvolt = <1050000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX766 AVDD */
++		vreg_l3i_2p8: ldo3 {
++			regulator-name = "pm8010i_l3";
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX363 AVDD */
++		vreg_l4i_2p8: ldo4 {
++			regulator-name = "pm8010i_l4";
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX363 actuator */
++		vreg_l5i_2p8: ldo5 {
++			regulator-name = "pm8010i_l5";
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX766 "cam_v_custom1" */
++		vreg_l6i_1p8: ldo6 {
++			regulator-name = "pm8010i_l6";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX766 actuator */
++		vreg_l7i_2p8: ldo7 {
++			regulator-name = "pm8010i_l7";
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++	};
++
++	regulators-4 {
++		compatible = "qcom,pm8010-rpmh-regulators";
++		qcom,pmic-id = "j";
++
++		/* IMX663 DVDD (stock "cam_vana", 1.0-1.2 V) */
++		vreg_l1j_1p1: ldo1 {
++			regulator-name = "pm8010j_l1";
++			regulator-min-microvolt = <1104000>;
++			regulator-max-microvolt = <1104000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX663 AVDD (stock "cam_vdig") */
++		vreg_l4j_2p8: ldo4 {
++			regulator-name = "pm8010j_l4";
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX766 "cam_v_custom2" */
++		vreg_l5j_2p8: ldo5 {
++			regulator-name = "pm8010j_l5";
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* camera I/O (DOVDD) for all sensors and EEPROMs */
++		vreg_l6j_1p8: ldo6 {
++			regulator-name = "pm8010j_l6";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		/* IMX663 actuator */
++		vreg_l7j_2p8: ldo7 {
++			regulator-name = "pm8010j_l7";
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++	};
++};
++
++&camss {
++	vdda-phy-supply = <&vreg_l5b>;
++	vdda-pll-supply = <&vreg_l10c>;
++
++	status = "okay";
++
++	ports {
++		/* CSIPHY1: rear ultrawide IMX363 */
++		port@1 {
++			reg = <1>;
++
++			camss_csiphy1_ep: endpoint {
++				clock-lanes = <7>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&imx363_ep>;
++			};
++		};
++	};
++};
++
++&cci0 {
++	assigned-clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++			  <&camcc CAM_CC_CCI_0_CLK>;
++	assigned-clock-rates = <300000000>, <37500000>;
++
++	status = "okay";
++};
++
++/* CCI0 master 1: rear ultrawide */
++&cci0_i2c1 {
++	clock-frequency = <400000>;
++
++	camera@1a {
++		compatible = "sony,imx363";
++		reg = <0x1a>;
++
++		clocks = <&camcc CAM_CC_MCLK1_CLK>;
++		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
++		pinctrl-0 = <&cam_mclk1_default &cam_rst1_default>;
++		pinctrl-names = "default";
++
++		dovdd-supply = <&vreg_l6j_1p8>;
++		avdd-supply = <&vreg_l4i_2p8>;
++		dvdd-supply = <&vreg_l2i_1p05>;
++
++		/* stock sensor-position yaw 180 (rear), roll 90 */
++		orientation = <1>;
++		rotation = <90>;
++
++		port {
++			imx363_ep: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <652800000 560000000>;
++				remote-endpoint = <&camss_csiphy1_ep>;
++			};
++		};
++	};
++};
++
++&cci1 {
++	assigned-clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++			  <&camcc CAM_CC_CCI_1_CLK>;
++	assigned-clock-rates = <300000000>, <37500000>;
++
++	status = "okay";
+ };
+ 
+ &gpi_dma0 {
+@@ -672,6 +852,49 @@ gpio186-hog {
+ 		line-name = "panel-gpio186-low";
+ 	};
+ 
++	/* Camera MCLK and reset pins (stock cam_sensor_mclk*_active, cam_sensor_active_rst*) */
++	cam_mclk0_default: cam-mclk0-default-state {
++		pins = "gpio100";
++		function = "cam_mclk";
++		drive-strength = <6>;
++		bias-disable;
++	};
++
++	cam_mclk1_default: cam-mclk1-default-state {
++		pins = "gpio101";
++		function = "cam_mclk";
++		drive-strength = <6>;
++		bias-disable;
++	};
++
++	cam_mclk3_default: cam-mclk3-default-state {
++		pins = "gpio103";
++		function = "cam_mclk";
++		drive-strength = <6>;
++		bias-disable;
++	};
++
++	cam_rst0_default: cam-rst0-default-state {
++		pins = "gpio25";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_rst1_default: cam-rst1-default-state {
++		pins = "gpio24";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_rst3_default: cam-rst3-default-state {
++		pins = "gpio120";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	/* Bluetooth UART (stock qupv3_se20 active state): CTS, RTS, TX, RX */
+ 	bt_uart_default: bt-uart-default-state {
+ 		cts-pins {
+diff --git a/arch/arm64/boot/dts/qcom/sm8475.dtsi b/arch/arm64/boot/dts/qcom/sm8475.dtsi
+index 59affca20bae..4c731563960e 100644
+--- a/arch/arm64/boot/dts/qcom/sm8475.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8475.dtsi
+@@ -150,3 +150,87 @@ &mdss_dsi0_phy {
+ &mdss_dsi1_phy {
+ 	compatible = "qcom,sm8475-dsi-phy-4nm";
+ };
++
++/*
++ * SM8475 CAMSS capture subset (CSIPHY0-3, CSID0, IFE0), from the liuqin port
++ * (github.com/yzddmr6/linux-sm8450-liuqin); addresses and interrupts match the
++ * AI2202 downstream csiphy/csid/ife nodes.
++ */
++&soc {
++	camss: isp@ac62000 {
++		compatible = "qcom,sm8475-camss";
++
++		reg = <0x0 0x0ac62000 0x0 0xf000>,
++		      <0x0 0x0acb7000 0x0 0x0d00>,
++		      <0x0 0x0acb6000 0x0 0x1000>,
++		      <0x0 0x0ace4000 0x0 0x2000>,
++		      <0x0 0x0ace6000 0x0 0x2000>,
++		      <0x0 0x0ace8000 0x0 0x2000>,
++		      <0x0 0x0acea000 0x0 0x2000>;
++		reg-names = "vfe0", "csid0", "csid_wrapper",
++			    "csiphy0", "csiphy1", "csiphy2", "csiphy3";
++
++		clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++			 <&camcc CAM_CC_CPAS_AHB_CLK>,
++			 <&camcc CAM_CC_CPAS_FAST_AHB_CLK>,
++			 <&camcc CAM_CC_CPAS_IFE_0_CLK>,
++			 <&camcc CAM_CC_CSID_CLK>,
++			 <&camcc CAM_CC_CSIPHY0_CLK>,
++			 <&camcc CAM_CC_CSI0PHYTIMER_CLK>,
++			 <&camcc CAM_CC_CSIPHY1_CLK>,
++			 <&camcc CAM_CC_CSI1PHYTIMER_CLK>,
++			 <&camcc CAM_CC_CSIPHY2_CLK>,
++			 <&camcc CAM_CC_CSI2PHYTIMER_CLK>,
++			 <&camcc CAM_CC_CSIPHY3_CLK>,
++			 <&camcc CAM_CC_CSI3PHYTIMER_CLK>,
++			 <&camcc CAM_CC_CSID_CSIPHY_RX_CLK>,
++			 <&gcc GCC_CAMERA_HF_AXI_CLK>,
++			 <&camcc CAM_CC_IFE_0_CLK>,
++			 <&camcc CAM_CC_IFE_0_FAST_AHB_CLK>;
++		clock-names = "camnoc_axi",
++			      "cpas_ahb",
++			      "cpas_fast_ahb_clk",
++			      "cpas_vfe0",
++			      "csid",
++			      "csiphy0",
++			      "csiphy0_timer",
++			      "csiphy1",
++			      "csiphy1_timer",
++			      "csiphy2",
++			      "csiphy2_timer",
++			      "csiphy3",
++			      "csiphy3_timer",
++			      "csiphy_rx",
++			      "gcc_axi_hf",
++			      "vfe0",
++			      "vfe0_fast_ahb";
++
++		interrupts = <GIC_SPI 465 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SPI 464 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SPI 479 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SPI 448 IRQ_TYPE_EDGE_RISING>;
++		interrupt-names = "vfe0", "csid0",
++				  "csiphy0", "csiphy1", "csiphy2", "csiphy3";
++
++		interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
++				 &config_noc SLAVE_CAMERA_CFG QCOM_ICC_TAG_ACTIVE_ONLY>,
++				<&mmss_noc MASTER_CAMNOC_HF QCOM_ICC_TAG_ALWAYS
++				 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++		interconnect-names = "ahb", "hf_0_mnoc";
++
++		iommus = <&apps_smmu 0x800 0x460>;
++
++		power-domains = <&camcc IFE_0_GDSC>,
++				<&camcc TITAN_TOP_GDSC>;
++		power-domain-names = "ife0", "top";
++
++		status = "disabled";
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++	};
++};
+diff --git a/devices/ai2202/kernel.config b/devices/ai2202/kernel.config
+index c2d257d8a44c..57b2ec61036b 100644
+--- a/devices/ai2202/kernel.config
++++ b/devices/ai2202/kernel.config
+@@ -140,3 +140,10 @@ CONFIG_HID_ZEROPLUS=y
+ CONFIG_ZEROPLUS_FF=y
+ CONFIG_HID_PANTHERLORD=y
+ CONFIG_PANTHERLORD_FF=y
++# Cameras (built in: CAMSS, CCI, camcc, sensors)
++CONFIG_MEDIA_SUPPORT=y
++CONFIG_VIDEO_DEV=y
++CONFIG_SM_CAMCC_8450=y
++CONFIG_I2C_QCOM_CCI=y
++CONFIG_VIDEO_QCOM_CAMSS=y
++CONFIG_VIDEO_IMX363=y
+-- 
+2.56.1
+

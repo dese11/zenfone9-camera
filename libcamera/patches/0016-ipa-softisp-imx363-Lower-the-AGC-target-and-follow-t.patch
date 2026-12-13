@@ -1,0 +1,42 @@
+From 249c42efd4a50b68523eb3f5ea3427d6e2ff3f84 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:33:53 -0600
+Subject: [PATCH 16/39] ipa: softisp: imx363: Lower the AGC target and follow
+ the main tone
+
+On the floor scene registered to the reference photo, the ultrawide
+renders the floor 0.43 EV brighter than the reference and than the main
+camera, as the AGC statistics are taken before the strong corner LSC
+gains. Lower the relative luminance target from 0.18 to 0.134 and use
+the round 2 gamma and contrast of the IMX766.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx363.yaml | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx363.yaml b/src/ipa/softisp/data/imx363.yaml
+index 9a94e73d..5512a59d 100644
+--- a/src/ipa/softisp/data/imx363.yaml
++++ b/src/ipa/softisp/data/imx363.yaml
+@@ -111,10 +111,13 @@ algorithms:
+                 -0.02601, -0.51457,  1.54058 ]
+   - Adjust:
+       # Same rendering as the main camera (imx766.yaml).
+-      gamma: 2.6
+-      contrast: 1.2
++      gamma: 2.2
++      contrast: 1.15
+   - Agc:
+-      relativeLuminanceTarget: 0.18
++      # T22 round 2: on the floor scene the ultrawide rendered the floor
++      # 0.43 EV brighter than both the reference and the main camera (the
++      # AGC statistics are taken before the strong corner LSC gains).
++      relativeLuminanceTarget: 0.134
+       # Driver integration margin (IMX363_EXPOSURE_MARGIN).
+       exposureMargin: 10
+       # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
+-- 
+2.56.1
+

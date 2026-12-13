@@ -1,0 +1,34 @@
+From db22437136cbd2ffa0a9d66c60b2574b089b05e4 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:33:53 -0600
+Subject: [PATCH 17/39] ipa: softisp: imx663: Follow the main camera tone
+ defaults
+
+Use the round 2 gamma and contrast of the IMX766 (2.2, 1.15) so the
+front camera keeps the same rendering. Not measured against a
+reference.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx663.yaml | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx663.yaml b/src/ipa/softisp/data/imx663.yaml
+index 6e076f00..a378695e 100644
+--- a/src/ipa/softisp/data/imx663.yaml
++++ b/src/ipa/softisp/data/imx663.yaml
+@@ -105,8 +105,8 @@ algorithms:
+                    0.0130,  -0.6311,   1.6181 ]
+   - Adjust:
+       # Same rendering as the main camera (imx766.yaml).
+-      gamma: 2.6
+-      contrast: 1.2
++      gamma: 2.2
++      contrast: 1.15
+   - Agc:
+       relativeLuminanceTarget: 0.18
+       # Driver integration margin (IMX663_EXPOSURE_MARGIN).
+-- 
+2.56.1
+

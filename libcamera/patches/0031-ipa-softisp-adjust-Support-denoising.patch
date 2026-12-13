@@ -1,0 +1,97 @@
+From 112e78ffcf016cdabc7cbeddfb456c8a590792fc Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:20:52 -0600
+Subject: [PATCH 31/39] ipa: softisp: adjust: Support denoising
+
+Add a 'denoise' tuning key to the Adjust algorithm: the strength of the
+GPU debayer denoising as a piecewise linear function of the gain
+(analogue x digital) of the last frame with statistics, the same gain
+that scales the sharpening coring threshold. It may also be a single
+value. Without the key, denoising stays disabled.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/algorithms/adjust.cpp | 24 ++++++++++++++++++++++--
+ src/ipa/softisp/algorithms/adjust.h   |  2 ++
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
+index 5b1b7d27..d147b9c7 100644
+--- a/src/ipa/softisp/algorithms/adjust.cpp
++++ b/src/ipa/softisp/algorithms/adjust.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <errno.h>
+ 
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/utils.h>
+@@ -50,6 +51,20 @@ int Adjust::init(IPAContext &context, const ValueNode &tuningData)
+ 	sharpnessThreshold_ = std::max(tuningData["sharpnessThreshold"].get<float>(0.0f),
+ 				       0.0f);
+ 
++	/*
++	 * Denoising strength, from 0 to 1, as a function of the gain
++	 * (analogue x digital): a single value or a list of gain, strength
++	 * pairs. Without it, denoising is disabled.
++	 */
++	if (tuningData.contains("denoise")) {
++		auto denoise = tuningData["denoise"].get<ipa::Pwl>();
++		if (!denoise) {
++			LOG(IPASoftIspAdjust, Error) << "Invalid 'denoise' curve";
++			return -EINVAL;
++		}
++		denoise_ = std::move(*denoise);
++	}
++
+ 	context.ctrlMap[&controls::Gamma] =
+ 		ControlInfo(0.1f, 10.0f, defaultGamma_);
+ 	context.ctrlMap[&controls::Contrast] =
+@@ -155,6 +170,11 @@ void Adjust::prepare(IPAContext &context,
+ 	params->sharpness = frameContext.sharpness;
+ 	params->sharpnessThreshold = sharpnessThreshold_ *
+ 		std::sqrt(std::max(context.activeState.sharpen.gain, 1.0));
++
++	if (!denoise_.empty()) {
++		double gain = denoise_.domain().clamp(context.activeState.sharpen.gain);
++		params->denoise = std::clamp(denoise_.eval(gain), 0.0, 1.0);
++	}
+ }
+ 
+ void Adjust::process(IPAContext &context,
+@@ -175,8 +195,8 @@ void Adjust::process(IPAContext &context,
+ 	metadata.set(controls::Sharpness, frameContext.sharpness);
+ 
+ 	/*
+-	 * The noise, hence the sharpening coring threshold, scales with gain,
+-	 * analogue and digital.
++	 * The noise, hence the sharpening coring threshold and the denoising
++	 * strength, scales with gain, analogue and digital.
+ 	 */
+ 	if (frameContext.sensor.gain > 0.0)
+ 		context.activeState.sharpen.gain = frameContext.sensor.gain *
+diff --git a/src/ipa/softisp/algorithms/adjust.h b/src/ipa/softisp/algorithms/adjust.h
+index 36aff7ca..2f6699bf 100644
+--- a/src/ipa/softisp/algorithms/adjust.h
++++ b/src/ipa/softisp/algorithms/adjust.h
+@@ -12,6 +12,7 @@
+ #include "libcamera/internal/matrix.h"
+ 
+ #include <libipa/interpolator.h>
++#include <libipa/pwl.h>
+ 
+ #include "algorithm.h"
+ 
+@@ -51,6 +52,7 @@ private:
+ 	std::optional<float> defaultSaturation_;
+ 	float defaultSharpness_ = 0.0f;
+ 	float sharpnessThreshold_ = 0.0f;
++	ipa::Pwl denoise_;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+-- 
+2.56.1
+

@@ -1,0 +1,248 @@
+From 96d785f44f123ebf082426e510a683af010dfeb1 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:14:49 -0600
+Subject: [PATCH 29/39] pipeline: simple: Drive delayed controls from frame
+ completion
+
+Without a subdev that emits frame start events (Qualcomm CAMSS for
+instance), the simple pipeline handler wrote the sensor controls as soon
+as the IPA produced them, while the IPA was told the exposure and gain of
+frame N from DelayedControls::get(N), which only counts the pushes. The
+frame a write takes effect on then depends on the processing latency.
+Once that latency reaches about three frames, as with an extra full
+resolution RAW stream, the AGC regulates on statistics of frames it
+believes were captured with another exposure, and oscillates between the
+gain limits (1x -> 64x -> 1x on an IMX766 at 20 fps).
+
+Emulate the frame start event from the completion of each frame, let
+DelayedControls write the controls with the sensor delays, and look up
+the controls with the sensor sequence of the frame the request captured
+instead of the request sequence. As CAMSS only numbers delivered
+buffers, count the frames dropped for lack of a buffer from the time
+between two frames and the programmed frame duration.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/libcamera/pipeline/simple/simple.cpp | 150 +++++++++++++++++++----
+ 1 file changed, 125 insertions(+), 25 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 68ed6c32..6fc906dd 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -193,7 +193,8 @@ class SimplePipelineHandler;
+ 
+ struct SimpleFrameInfo {
+ 	SimpleFrameInfo(uint32_t f, Request *r, bool m)
+-		: frame(f), request(r), metadataRequired(m), metadataProcessed(false)
++		: frame(f), request(r), metadataRequired(m), metadataProcessed(false),
++		  sensorSequence(f)
+ 	{
+ 	}
+ 
+@@ -201,6 +202,7 @@ struct SimpleFrameInfo {
+ 	Request *request;
+ 	bool metadataRequired;
+ 	bool metadataProcessed;
++	uint32_t sensorSequence;
+ };
+ 
+ class SimpleFrames
+@@ -352,6 +354,21 @@ public:
+ 
+ 	std::unique_ptr<DelayedControls> delayedCtrls_;
+ 
++	/*
++	 * Sensor frame counting used to drive delayedCtrls_ when no subdev
++	 * emits frame start events.
++	 */
++	struct {
++		bool started;
++		uint32_t sequence;
++		uint64_t timestamp;
++		double lineDuration;
++		uint32_t height;
++	} sensorFrames_;
++
++	void resetSensorFrames();
++	uint32_t countSensorFrame(const FrameMetadata &metadata);
++
+ 	std::vector<std::unique_ptr<FrameBuffer>> conversionBuffers_;
+ 	struct RequestOutputs {
+ 		Request *request;
+@@ -887,6 +904,26 @@ int SimpleCameraData::setupFormats(V4L2SubdeviceFormat *format,
+ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ {
+ 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
++	std::optional<uint32_t> sensorSequence;
++
++	if (buffer->metadata().status == FrameMetadata::FrameSuccess) {
++		uint32_t next = sensorFrames_.started ? sensorFrames_.sequence + 2 : 1;
++
++		sensorSequence = countSensorFrame(buffer->metadata());
++
++		/*
++		 * Without a frame start event, emulate it from the end of each
++		 * frame: the sensor starts frame N + 1 right after the end of
++		 * frame N. This keeps the sensor controls in step with the
++		 * frames they apply to, so that delayedCtrls_->get() reports
++		 * the exposure and gain that each frame was captured with.
++		 * Emulate the frame starts of dropped frames too.
++		 */
++		if (!frameStartEmitter_) {
++			for (uint32_t seq = next; seq <= *sensorSequence + 1; seq++)
++				delayedCtrls_->applyControls(seq);
++		}
++	}
+ 
+ 	/*
+ 	 * If an error occurred during capture, or if the buffer was cancelled,
+@@ -948,10 +985,15 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 		}
+ 	}
+ 
+-	if (request)
++	if (request) {
+ 		request->_d()->metadata().set(controls::SensorTimestamp,
+ 					      buffer->metadata().timestamp);
+ 
++		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++		if (info && sensorSequence)
++			info->sensorSequence = *sensorSequence;
++	}
++
+ 	/*
+ 	 * Queue the captured and the request buffer to the converter or Software
+ 	 * ISP if format conversion is needed. If there's no queued request, just
+@@ -1037,8 +1079,14 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+ {
+-	swIsp_->processStats(frame, bufferId,
+-			     delayedCtrls_->get(frame));
++	/*
++	 * The statistics belong to the sensor frame that was captured for the
++	 * request, which is not the request sequence once frames get dropped.
++	 */
++	SimpleFrameInfo *info = frameInfo_.find(frame);
++	uint32_t sequence = info ? info->sensorSequence : frame;
++
++	swIsp_->processStats(frame, bufferId, delayedCtrls_->get(sequence));
+ }
+ 
+ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
+@@ -1054,30 +1102,81 @@ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata
+ 
+ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+ {
+-	delayedCtrls_->push(sensorControls);
+ 	/*
+-	 * Directly apply controls now if there is no frameStart signal.
+-	 *
+-	 * \todo Applying controls directly not only increases the risk of
+-	 * applying them to the wrong frame (or across a frame boundary),
+-	 * but it also bypasses delayedCtrls_, creating AGC regulation issues.
+-	 * Both problems should be fixed.
++	 * The controls are written by delayedCtrls_, at the frame start
++	 * event, or at the end of the previous frame when there is none (see
++	 * imageBufferReady()). Writing them right away would make the frame
++	 * they take effect on depend on the processing latency, while
++	 * delayedCtrls_->get() assumes the sensor delays only. The AGC would
++	 * then regulate on statistics of frames it believes were captured
++	 * with a different exposure and gain, and oscillate.
+ 	 */
+-	if (!frameStartEmitter_) {
+-		ControlList ctrls(sensor_->controls());
+-		for (const auto &[id, value] : sensorControls) {
+-			if (id == V4L2_CID_VBLANK) {
+-				/* Extend the exposure range before setting exposure. */
+-				ControlList blanking(sensor_->controls());
+-				blanking.set(id, value);
+-				if (sensor_->setControls(&blanking))
+-					return;
+-			} else {
+-				ctrls.set(id, value);
+-			}
+-		}
+-		sensor_->setControls(&ctrls);
++	delayedCtrls_->push(sensorControls);
++}
++
++void SimpleCameraData::resetSensorFrames()
++{
++	sensorFrames_ = {};
++
++	IPACameraSensorInfo info;
++	if (sensor_->sensorInfo(&info) || !info.pixelRate)
++		return;
++
++	sensorFrames_.lineDuration = static_cast<double>(info.minLineLength) *
++				     1e9 / info.pixelRate;
++	sensorFrames_.height = info.outputSize.height;
++}
++
++/*
++ * Return the sensor sequence number of the frame described by \a metadata.
++ *
++ * Frame start events carry the sensor sequence, which V4L2 also reports in
++ * the buffer. Without them, the V4L2 sequence may only count the delivered
++ * buffers, so frames that the capture device dropped for lack of a buffer
++ * are counted from the time since the previous frame and the frame duration
++ * that the sensor was programmed with.
++ */
++uint32_t SimpleCameraData::countSensorFrame(const FrameMetadata &metadata)
++{
++	if (frameStartEmitter_)
++		return metadata.sequence;
++
++	if (!sensorFrames_.started) {
++		sensorFrames_.started = true;
++		sensorFrames_.sequence = 0;
++		sensorFrames_.timestamp = metadata.timestamp;
++		return 0;
+ 	}
++
++	uint32_t frames = 1;
++	uint32_t next = sensorFrames_.sequence + 1;
++	ControlList ctrls = delayedCtrls_->get(next);
++
++	if (sensorFrames_.lineDuration && ctrls.contains(V4L2_CID_VBLANK) &&
++	    metadata.timestamp > sensorFrames_.timestamp) {
++		int32_t vblank = ctrls.get(V4L2_CID_VBLANK).get<int32_t>();
++		double frameDuration = (sensorFrames_.height + vblank) *
++				       sensorFrames_.lineDuration;
++		double elapsed = metadata.timestamp - sensorFrames_.timestamp;
++
++		/*
++		 * Only count a drop when the gap is clearly longer than one
++		 * frame, to tolerate a frame duration change that takes
++		 * effect one frame earlier or later than expected.
++		 */
++		if (frameDuration > 0)
++			frames = std::max(1, static_cast<int>(elapsed / frameDuration + 0.25));
++	}
++
++	if (frames > 1)
++		LOG(SimplePipeline, Debug)
++			<< frames - 1 << " sensor frame(s) dropped before frame "
++			<< sensorFrames_.sequence + frames;
++
++	sensorFrames_.sequence += frames;
++	sensorFrames_.timestamp = metadata.timestamp;
++
++	return sensorFrames_.sequence;
+ }
+ 
+ void SimpleCameraData::setLensControls(const ControlList &lensControls)
+@@ -1739,6 +1838,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
++	data->resetSensorFrames();
+ 	if (frameStartEmitter) {
+ 		ret = frameStartEmitter->setFrameStartEnabled(true);
+ 		if (ret) {
+-- 
+2.56.1
+

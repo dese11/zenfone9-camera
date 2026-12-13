@@ -1,0 +1,98 @@
+From 9c3cc070098856175181ff74eb346181aeb30b80 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:19:20 -0600
+Subject: [PATCH 12/24] arm64: dts: qcom: sm8475-asus-ai2202: put the camera
+ sensors in TITAN_TOP
+
+The camcc MCLK branches only run while the TITAN_TOP GDSC is on (the stock
+sensor nodes list it as the cam_clk supply). Without it the first stream
+worked only because CCI/CAMSS happened to hold the GDSC; afterwards MCLK1
+stayed off ('cam_cc_mclk1_clk status stuck at off') and the IMX363 stopped
+answering on CCI. Attach the GDSC as the sensors' power domain and allow
+power-domains in the three sensor bindings.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ .../devicetree/bindings/media/i2c/sony,imx363.yaml          | 3 +++
+ .../devicetree/bindings/media/i2c/sony,imx663.yaml          | 3 +++
+ .../devicetree/bindings/media/i2c/sony,imx766.yaml          | 3 +++
+ arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts             | 6 ++++++
+ 4 files changed, 15 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/media/i2c/sony,imx363.yaml b/Documentation/devicetree/bindings/media/i2c/sony,imx363.yaml
+index f80ff4b0c24c..1c9d2c370f94 100644
+--- a/Documentation/devicetree/bindings/media/i2c/sony,imx363.yaml
++++ b/Documentation/devicetree/bindings/media/i2c/sony,imx363.yaml
+@@ -37,6 +37,9 @@ properties:
+   dvdd-supply:
+     description: Digital core power supply.
+ 
++  power-domains:
++    maxItems: 1
++
+   reset-gpios:
+     description: GPIO connected to the XCLR pin.
+     maxItems: 1
+diff --git a/Documentation/devicetree/bindings/media/i2c/sony,imx663.yaml b/Documentation/devicetree/bindings/media/i2c/sony,imx663.yaml
+index 0b4d185e8fe3..4b52937680e8 100644
+--- a/Documentation/devicetree/bindings/media/i2c/sony,imx663.yaml
++++ b/Documentation/devicetree/bindings/media/i2c/sony,imx663.yaml
+@@ -29,6 +29,9 @@ properties:
+     description: MCLK supply clock.
+     maxItems: 1
+ 
++  power-domains:
++    maxItems: 1
++
+   reset-gpios:
+     description: Active low GPIO connected to XCLR pad of the sensor.
+     maxItems: 1
+diff --git a/Documentation/devicetree/bindings/media/i2c/sony,imx766.yaml b/Documentation/devicetree/bindings/media/i2c/sony,imx766.yaml
+index b103e2ff2046..b9682384742a 100644
+--- a/Documentation/devicetree/bindings/media/i2c/sony,imx766.yaml
++++ b/Documentation/devicetree/bindings/media/i2c/sony,imx766.yaml
+@@ -30,6 +30,9 @@ properties:
+   clock-names:
+     const: xclk
+ 
++  power-domains:
++    maxItems: 1
++
+   reset-gpios:
+     description: Active-low sensor reset.
+     maxItems: 1
+diff --git a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+index 42a2c7f0af7c..c2688ba56ded 100644
+--- a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
++++ b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+@@ -537,6 +537,8 @@ camera@29 {
+ 		reg = <0x29>;
+ 
+ 		clocks = <&camcc CAM_CC_MCLK0_CLK>;
++		/* MCLK branches are only clocked while TITAN_TOP is on */
++		power-domains = <&camcc TITAN_TOP_GDSC>;
+ 		clock-names = "xclk";
+ 		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+ 		assigned-clock-rates = <19200000>;
+@@ -573,6 +575,8 @@ camera@1a {
+ 		reg = <0x1a>;
+ 
+ 		clocks = <&camcc CAM_CC_MCLK1_CLK>;
++		/* MCLK branches are only clocked while TITAN_TOP is on */
++		power-domains = <&camcc TITAN_TOP_GDSC>;
+ 		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+ 		assigned-clock-rates = <19200000>;
+ 
+@@ -615,6 +619,8 @@ camera@1a {
+ 		reg = <0x1a>;
+ 
+ 		clocks = <&camcc CAM_CC_MCLK3_CLK>;
++		/* MCLK branches are only clocked while TITAN_TOP is on */
++		power-domains = <&camcc TITAN_TOP_GDSC>;
+ 		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+ 		assigned-clock-rates = <19200000>;
+ 
+-- 
+2.56.1
+

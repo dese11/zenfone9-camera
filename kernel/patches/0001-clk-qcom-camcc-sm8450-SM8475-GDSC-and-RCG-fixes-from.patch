@@ -1,0 +1,428 @@
+From d6ce159764aa2234001f73762e21f30476764f03 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:08:12 -0600
+Subject: [PATCH 01/24] clk: qcom: camcc-sm8450: SM8475 GDSC and RCG fixes from
+ the liuqin port
+
+Take the SM8475 camcc changes of the Xiaomi Pad 6 Pro (liuqin) port,
+github.com/yzddmr6/linux-sm8450-liuqin (camera support by reisa), tested
+there with CAMSS streaming: TITAN_TOP and IFE_0 GDSCs with PWR_ON polling
+and RETAIN_FF_ENABLE, IFE_0 transition delays kept from the firmware,
+shared RCG ops and HW clock control on the camera RCGs used on SM8475.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ drivers/clk/qcom/camcc-sm8450.c | 232 ++++++++++++++++++++++----------
+ 1 file changed, 164 insertions(+), 68 deletions(-)
+
+diff --git a/drivers/clk/qcom/camcc-sm8450.c b/drivers/clk/qcom/camcc-sm8450.c
+index 4025db23d1a9..de2fc7734624 100644
+--- a/drivers/clk/qcom/camcc-sm8450.c
++++ b/drivers/clk/qcom/camcc-sm8450.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/clk-provider.h>
++#include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+@@ -845,19 +846,21 @@ static const struct freq_tbl ftbl_cam_cc_camnoc_axi_clk_src[] = {
+ 	{ }
+ };
+ 
++static struct clk_init_data cam_cc_camnoc_axi_clk_src_init = {
++	.name = "cam_cc_camnoc_axi_clk_src",
++	.parent_data = cam_cc_parent_data_0,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
++};
++
+ static struct clk_rcg2 cam_cc_camnoc_axi_clk_src = {
+ 	.cmd_rcgr = 0x13194,
+ 	.mnd_width = 0,
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_0,
+ 	.freq_tbl = ftbl_cam_cc_camnoc_axi_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_camnoc_axi_clk_src",
+-		.parent_data = cam_cc_parent_data_0,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_camnoc_axi_clk_src_init,
+ };
+ 
+ static const struct freq_tbl ftbl_cam_cc_cci_0_clk_src[] = {
+@@ -866,19 +869,29 @@ static const struct freq_tbl ftbl_cam_cc_cci_0_clk_src[] = {
+ 	{ }
+ };
+ 
++static struct clk_init_data cam_cc_cci_0_clk_src_init = {
++	.name = "cam_cc_cci_0_clk_src",
++	.parent_data = cam_cc_parent_data_0,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
++};
++
+ static struct clk_rcg2 cam_cc_cci_0_clk_src = {
+ 	.cmd_rcgr = 0x1312c,
+ 	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_0,
+ 	.freq_tbl = ftbl_cam_cc_cci_0_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_cci_0_clk_src",
+-		.parent_data = cam_cc_parent_data_0,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_cci_0_clk_src_init,
++};
++
++static struct clk_init_data cam_cc_cci_1_clk_src_init = {
++	.name = "cam_cc_cci_1_clk_src",
++	.parent_data = cam_cc_parent_data_0,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
+ };
+ 
+ static struct clk_rcg2 cam_cc_cci_1_clk_src = {
+@@ -887,13 +900,7 @@ static struct clk_rcg2 cam_cc_cci_1_clk_src = {
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_0,
+ 	.freq_tbl = ftbl_cam_cc_cci_0_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_cci_1_clk_src",
+-		.parent_data = cam_cc_parent_data_0,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_cci_1_clk_src_init,
+ };
+ 
+ static const struct freq_tbl ftbl_cam_cc_cphy_rx_clk_src[] = {
+@@ -903,19 +910,21 @@ static const struct freq_tbl ftbl_cam_cc_cphy_rx_clk_src[] = {
+ 	{ }
+ };
+ 
++static struct clk_init_data cam_cc_cphy_rx_clk_src_init = {
++	.name = "cam_cc_cphy_rx_clk_src",
++	.parent_data = cam_cc_parent_data_0,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
++};
++
+ static struct clk_rcg2 cam_cc_cphy_rx_clk_src = {
+ 	.cmd_rcgr = 0x1104c,
+ 	.mnd_width = 0,
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_0,
+ 	.freq_tbl = ftbl_cam_cc_cphy_rx_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_cphy_rx_clk_src",
+-		.parent_data = cam_cc_parent_data_0,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_cphy_rx_clk_src_init,
+ };
+ 
+ static const struct freq_tbl ftbl_cam_cc_csi0phytimer_clk_src[] = {
+@@ -969,19 +978,21 @@ static struct clk_rcg2 cam_cc_csi2phytimer_clk_src = {
+ 	},
+ };
+ 
++static struct clk_init_data cam_cc_csi3phytimer_clk_src_init = {
++	.name = "cam_cc_csi3phytimer_clk_src",
++	.parent_data = cam_cc_parent_data_0,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
++};
++
+ static struct clk_rcg2 cam_cc_csi3phytimer_clk_src = {
+ 	.cmd_rcgr = 0x1514c,
+ 	.mnd_width = 0,
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_0,
+ 	.freq_tbl = ftbl_cam_cc_csi0phytimer_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_csi3phytimer_clk_src",
+-		.parent_data = cam_cc_parent_data_0,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_csi3phytimer_clk_src_init,
+ };
+ 
+ static struct clk_rcg2 cam_cc_csi4phytimer_clk_src = {
+@@ -1020,19 +1031,21 @@ static const struct freq_tbl ftbl_cam_cc_csid_clk_src[] = {
+ 	{ }
+ };
+ 
++static struct clk_init_data cam_cc_csid_clk_src_init = {
++	.name = "cam_cc_csid_clk_src",
++	.parent_data = cam_cc_parent_data_0,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
++};
++
+ static struct clk_rcg2 cam_cc_csid_clk_src = {
+ 	.cmd_rcgr = 0x13174,
+ 	.mnd_width = 0,
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_0,
+ 	.freq_tbl = ftbl_cam_cc_csid_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_csid_clk_src",
+-		.parent_data = cam_cc_parent_data_0,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_csid_clk_src_init,
+ };
+ 
+ static const struct freq_tbl ftbl_cam_cc_fast_ahb_clk_src[] = {
+@@ -1044,19 +1057,21 @@ static const struct freq_tbl ftbl_cam_cc_fast_ahb_clk_src[] = {
+ 	{ }
+ };
+ 
++static struct clk_init_data cam_cc_fast_ahb_clk_src_init = {
++	.name = "cam_cc_fast_ahb_clk_src",
++	.parent_data = cam_cc_parent_data_0,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
++};
++
+ static struct clk_rcg2 cam_cc_fast_ahb_clk_src = {
+ 	.cmd_rcgr = 0x10018,
+ 	.mnd_width = 0,
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_0,
+ 	.freq_tbl = ftbl_cam_cc_fast_ahb_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_fast_ahb_clk_src",
+-		.parent_data = cam_cc_parent_data_0,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_0),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_fast_ahb_clk_src_init,
+ };
+ 
+ static const struct freq_tbl ftbl_cam_cc_icp_clk_src[] = {
+@@ -1091,19 +1106,21 @@ static const struct freq_tbl ftbl_cam_cc_ife_0_clk_src[] = {
+ 	{ }
+ };
+ 
++static struct clk_init_data cam_cc_ife_0_clk_src_init = {
++	.name = "cam_cc_ife_0_clk_src",
++	.parent_data = cam_cc_parent_data_2,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_2),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
++};
++
+ static struct clk_rcg2 cam_cc_ife_0_clk_src = {
+ 	.cmd_rcgr = 0x11018,
+ 	.mnd_width = 0,
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_2,
+ 	.freq_tbl = ftbl_cam_cc_ife_0_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_ife_0_clk_src",
+-		.parent_data = cam_cc_parent_data_2,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_2),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_ife_0_clk_src_init,
+ };
+ 
+ static const struct freq_tbl ftbl_cam_cc_ife_1_clk_src[] = {
+@@ -1264,19 +1281,21 @@ static struct clk_rcg2 cam_cc_mclk1_clk_src = {
+ 	},
+ };
+ 
++static struct clk_init_data cam_cc_mclk2_clk_src_init = {
++	.name = "cam_cc_mclk2_clk_src",
++	.parent_data = cam_cc_parent_data_1,
++	.num_parents = ARRAY_SIZE(cam_cc_parent_data_1),
++	.flags = CLK_SET_RATE_PARENT,
++	.ops = &clk_rcg2_ops,
++};
++
+ static struct clk_rcg2 cam_cc_mclk2_clk_src = {
+ 	.cmd_rcgr = 0x15038,
+ 	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = cam_cc_parent_map_1,
+ 	.freq_tbl = ftbl_cam_cc_mclk0_clk_src,
+-	.clkr.hw.init = &(const struct clk_init_data) {
+-		.name = "cam_cc_mclk2_clk_src",
+-		.parent_data = cam_cc_parent_data_1,
+-		.num_parents = ARRAY_SIZE(cam_cc_parent_data_1),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_rcg2_ops,
+-	},
++	.clkr.hw.init = &cam_cc_mclk2_clk_src_init,
+ };
+ 
+ static struct clk_rcg2 cam_cc_mclk3_clk_src = {
+@@ -2914,7 +2933,7 @@ static struct clk_alpha_pll *cam_cc_sm8450_plls[] = {
+ 	&cam_cc_pll8,
+ };
+ 
+-static const u32 cam_cc_sm8450_critical_cbcrs[] = {
++static u32 cam_cc_sm8450_critical_cbcrs[] = {
+ 	0x1320c, /* CAM_CC_GDSC_CLK */
+ };
+ 
+@@ -2934,7 +2953,6 @@ static struct gdsc bps_gdsc = {
+ 		.name = "bps_gdsc",
+ 	},
+ 	.flags = HW_CTRL | POLL_CFG_GDSCR,
+-	.parent = &titan_top_gdsc.pd,
+ 	.pwrsts = PWRSTS_OFF_ON,
+ };
+ 
+@@ -2944,7 +2962,6 @@ static struct gdsc ipe_0_gdsc = {
+ 		.name = "ipe_0_gdsc",
+ 	},
+ 	.flags = HW_CTRL | POLL_CFG_GDSCR,
+-	.parent = &titan_top_gdsc.pd,
+ 	.pwrsts = PWRSTS_OFF_ON,
+ };
+ 
+@@ -2954,7 +2971,6 @@ static struct gdsc sbi_gdsc = {
+ 		.name = "sbi_gdsc",
+ 	},
+ 	.flags = POLL_CFG_GDSCR,
+-	.parent = &titan_top_gdsc.pd,
+ 	.pwrsts = PWRSTS_OFF_ON,
+ };
+ 
+@@ -3017,6 +3033,32 @@ static struct gdsc titan_top_gdsc = {
+ 	.pwrsts = PWRSTS_OFF_ON,
+ };
+ 
++/*
++ * On SM8475 (tested on liuqin), TITAN_TOP and IFE_0 have been verified to
++ * work with GDSCR PWR_ON status polling and RETAIN_FF_ENABLE, rather than
++ * the CFG_GDSCR polling used for SM8450.
++ */
++static struct gdsc sm8475_titan_top_gdsc = {
++	.gdscr = 0x131dc,
++	.pd = {
++		.name = "titan_top_gdsc",
++	},
++	/* Preserve cape firmware timing: GDSCR boots as 0x22f001. */
++	.en_rest_wait_val = 0x2,
++	.en_few_wait_val = 0x2,
++	.clk_dis_wait_val = 0xf,
++	.flags = RETAIN_FF_ENABLE,
++	.pwrsts = PWRSTS_OFF_ON,
++};
++
++static struct gdsc sm8475_ife_0_gdsc = {
++	.gdscr = 0x11004,
++	.pd = { .name = "ife_0_gdsc" },
++	.flags = RETAIN_FF_ENABLE,
++	.parent = &sm8475_titan_top_gdsc.pd,
++	.pwrsts = PWRSTS_OFF_ON,
++};
++
+ static struct gdsc *cam_cc_sm8450_gdscs[] = {
+ 	[BPS_GDSC] = &bps_gdsc,
+ 	[IPE_0_GDSC] = &ipe_0_gdsc,
+@@ -3029,11 +3071,28 @@ static struct gdsc *cam_cc_sm8450_gdscs[] = {
+ 	[TITAN_TOP_GDSC] = &titan_top_gdsc,
+ };
+ 
+-static const struct qcom_cc_driver_data cam_cc_sm8450_driver_data = {
++static void cam_cc_sm8450_clk_regs_configure(struct device *dev,
++					      struct regmap *regmap)
++{
++	u32 gdscr = 0;
++
++	if (!of_device_is_compatible(dev->of_node, "qcom,sm8475-camcc"))
++		return;
++
++	/* Match downstream: preserve firmware's IFE transition delays. */
++	regmap_read(regmap, sm8475_ife_0_gdsc.gdscr, &gdscr);
++	dev_dbg(dev, "IFE0 firmware GDSCR=%#x\n", gdscr);
++	sm8475_ife_0_gdsc.en_rest_wait_val = (gdscr >> 20) & 0xf;
++	sm8475_ife_0_gdsc.en_few_wait_val = (gdscr >> 16) & 0xf;
++	sm8475_ife_0_gdsc.clk_dis_wait_val = (gdscr >> 12) & 0xf;
++}
++
++static struct qcom_cc_driver_data cam_cc_sm8450_driver_data = {
+ 	.alpha_plls = cam_cc_sm8450_plls,
+ 	.num_alpha_plls = ARRAY_SIZE(cam_cc_sm8450_plls),
+ 	.clk_cbcrs = cam_cc_sm8450_critical_cbcrs,
+ 	.num_clk_cbcrs = ARRAY_SIZE(cam_cc_sm8450_critical_cbcrs),
++	.clk_regs_configure = cam_cc_sm8450_clk_regs_configure,
+ };
+ 
+ static const struct qcom_cc_desc cam_cc_sm8450_desc = {
+@@ -3058,6 +3117,43 @@ MODULE_DEVICE_TABLE(of, cam_cc_sm8450_match_table);
+ static int cam_cc_sm8450_probe(struct platform_device *pdev)
+ {
+ 	if (of_device_is_compatible(pdev->dev.of_node, "qcom,sm8475-camcc")) {
++		/*
++		 * Switch these RCGs to the shared ops on SM8475 only; SM8450
++		 * keeps clk_rcg2_ops from the static init data.
++		 */
++		cam_cc_camnoc_axi_clk_src_init.ops = &clk_rcg2_shared_ops;
++		cam_cc_cci_0_clk_src_init.ops = &clk_rcg2_shared_ops;
++		cam_cc_cci_1_clk_src_init.ops = &clk_rcg2_shared_ops;
++		cam_cc_cphy_rx_clk_src_init.ops = &clk_rcg2_shared_ops;
++		cam_cc_csi3phytimer_clk_src_init.ops = &clk_rcg2_shared_ops;
++		cam_cc_csid_clk_src_init.ops = &clk_rcg2_shared_ops;
++		cam_cc_fast_ahb_clk_src_init.ops = &clk_rcg2_shared_ops;
++		cam_cc_ife_0_clk_src_init.ops = &clk_rcg2_shared_ops;
++		cam_cc_mclk2_clk_src_init.ops = &clk_rcg2_shared_ops;
++
++		/* Enable HW clock control on these RCGs, as tested on liuqin. */
++		cam_cc_camnoc_axi_clk_src.hw_clk_ctrl = true;
++		cam_cc_mclk2_clk_src.hw_clk_ctrl = true;
++		cam_cc_ife_0_clk_src.hw_clk_ctrl = true;
++		cam_cc_fast_ahb_clk_src.hw_clk_ctrl = true;
++		cam_cc_csid_clk_src.hw_clk_ctrl = true;
++		cam_cc_cci_0_clk_src.hw_clk_ctrl = true;
++		cam_cc_cci_1_clk_src.hw_clk_ctrl = true;
++		cam_cc_cphy_rx_clk_src.hw_clk_ctrl = true;
++		cam_cc_csi3phytimer_clk_src.hw_clk_ctrl = true;
++
++		/*
++		 * Use the SM8475 IFE_0 and TITAN_TOP GDSC descriptions tested on
++		 * liuqin (PWR_ON polling + RETAIN_FF); SM8450 keeps CFG_GDSCR
++		 * polling.  Re-parent the other TITAN_TOP children as well.
++		 */
++		cam_cc_sm8450_gdscs[IFE_0_GDSC] = &sm8475_ife_0_gdsc;
++		cam_cc_sm8450_gdscs[TITAN_TOP_GDSC] = &sm8475_titan_top_gdsc;
++		ife_1_gdsc.parent = &sm8475_titan_top_gdsc.pd;
++		ife_2_gdsc.parent = &sm8475_titan_top_gdsc.pd;
++		sfe_0_gdsc.parent = &sm8475_titan_top_gdsc.pd;
++		sfe_1_gdsc.parent = &sm8475_titan_top_gdsc.pd;
++
+ 		/* Update CAMCC PLL0 */
+ 		cam_cc_pll0.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE];
+ 		cam_cc_pll0_out_even.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE];
+-- 
+2.56.1
+

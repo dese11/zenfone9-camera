@@ -1,0 +1,196 @@
+From 5462dc30dc8c5b7c222d9a14aee6b93149cb270c Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:53:59 -0600
+Subject: [PATCH 37/39] ipa: softisp: ai2202: Fit the rear camera colour
+ matrices
+
+Replace the borrowed matrices of the IMX766 (Raspberry Pi IMX708 with
+round 1 and 4 corrections) and IMX363 (postmarketOS with a round 4 bias)
+with one matrix each, fitted to a Pixel 10 Pro photo of the same scene
+under a white LED ceiling light: 8 coloured objects, a white sheet and
+the floor tiles, on frames rendered with the new lens shading tables
+and black level. The fit minimises dE2000 of the rendered patches with
+a ridge towards the previous matrix and the mean row sum held. The
+matrices include the saturation; Adjust saturation becomes 0.95 on both,
+a compromise with a daylight scene where the Pixel renders colours less
+saturated.
+
+IMX766, replayed on the pair: dE2000 objects 6.2 -> 4.8, all patches
+5.6 -> 4.3, chroma 0.81 -> 0.90 of the reference, floor R/G 1.030 ->
+1.008; another LED scene: objects 7.9 -> 7.2; a daylight scene: chroma
+0.98 -> 1.14, objects 8.4 -> 9.4.
+IMX363: floor tiles dE2000 6.2 -> 3.5, chroma 0.80 -> 0.92.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx363.yaml | 52 ++++++++++---------------
+ src/ipa/softisp/data/imx766.yaml | 65 +++++++++++++-------------------
+ 2 files changed, 47 insertions(+), 70 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx363.yaml b/src/ipa/softisp/data/imx363.yaml
+index 227f7984..737d8567 100644
+--- a/src/ipa/softisp/data/imx363.yaml
++++ b/src/ipa/softisp/data/imx363.yaml
+@@ -1,5 +1,5 @@
+ # SPDX-License-Identifier: CC0-1.0
+-# CCMs from the postmarketOS libcamera package; AGC settings for the ASUS AI2202 ultrawide.
++# Tuning for the ASUS AI2202 ultrawide (T22).
+ %YAML 1.1
+ ---
+ version: 1
+@@ -115,44 +115,32 @@ algorithms:
+               255, 238, 221, 200, 180, 163, 151, 143, 141, 143, 150, 162, 178, 197, 217, 233, 255
+             ]
+   - Ccm:
+-      # T22 round 4: red column x1.03 and blue column x0.98 (a white
+-      # balance bias after the grey world gains). With converged AWB the
+-      # floor under white LED light was green-cyan against a Pixel 10 Pro
+-      # photo of the same scene (fitted neutral gains R 1.03, B 0.96; dusk
+-      # R 1.10 against a daylight photo); with the bias, indoor R 1.00,
+-      # B 0.98.
++      # T22 round 6 (2026-12-13): fitted like the IMX766 matrix (see
++      # imx766.yaml) to a Pixel 10 Pro photo of the same LED-lit scene, on
++      # the part of the ultrawide field that the reference covers: 8
++      # coloured objects, the white sheet and the floor tiles. It replaces
++      # the postmarketOS matrices and the round 4 bias; it includes the
++      # saturation, so Adjust saturation is 0.95 instead of 0.9.
++      # Pair, replayed: floor tiles dE2000 6.2 -> 3.5, R/G 1.011 -> 1.008,
++      # B/G 0.939 -> 0.951 (Pixel 0.998, 0.981), object chroma 0.80 -> 0.92
++      # of the reference; object dE2000 5.4 -> 5.7 (the objects are small
++      # in this field and seen with parallax). Earlier LED scene
++      # (2026-12-12 23:00) floor R/G 1.008 -> 0.999, B/G 0.959 -> 0.973
++      # (Pixel 1.002, 0.975).
+       ccms:
+-        - ct: 2701
+-          ccm: [    1.7196,   -0.3527,   -0.3105,
+-                  -0.3460,    1.6973,   -0.3541,
+-                   0.0808,   -1.2518,    2.1299 ]
+-        - ct: 2789
+-          ccm: [    1.7963,   -0.4438,   -0.2942,
+-                  -0.3432,    1.6989,   -0.3584,
+-                   0.0935,   -1.2717,    2.1373 ]
+-        - ct: 3025
+-          ccm: [    1.7711,   -0.3749,   -0.3377,
+-                  -0.4840,    1.8345,   -0.3573,
+-                   0.0189,   -1.0386,    1.9798 ]
+-        - ct: 4021
+-          ccm: [    1.7024,   -0.4235,   -0.2248,
+-                  -0.3579,    1.6347,   -0.2814,
+-                  -0.0218,   -0.6516,    1.6394 ]
+-        - ct: 4125
+-          ccm: [    1.9543,   -0.6580,   -0.2346,
+-                  -0.3770,    1.6201,   -0.2490,
+-                   0.0124,   -0.6611,    1.6161 ]
+-        - ct: 6521
+-          ccm: [    1.6940,   -0.5090,   -0.1329,
+-                  -0.2903,    1.7317,   -0.4408,
+-                  -0.0268,   -0.5146,    1.5098 ]
++        - ct: 5000
++          ccm: [   2.0930,  -0.5977,  -0.4290,
++                  -0.5446,   1.9245,  -0.3944,
++                  -0.1597,  -0.6848,   1.8166 ]
+   - Adjust:
+       # Same rendering as the main camera (imx766.yaml).
+       gamma: 2.2
+       contrast: 1.15
+       # T22 round 3: object chroma 1.12x the Pixel reference once the
+       # balance was fixed.
+-      saturation: 0.9
++      # T22 round 6: the CCM now includes the saturation; 0.95 as on the
++      # main camera.
++      saturation: 0.95
+       # Sharpening, T22 round 3: MTF50 ratio to the Pixel reference 0.70 ->
+       # 0.91 on a focused frame; floor noise at 8x gain +6 %.
+       # T22 round 5: lower coring threshold with denoising.
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index 98001664..496bbd88 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -112,44 +112,30 @@ algorithms:
+               255, 225, 197, 174, 156, 143, 134, 128, 126, 128, 134, 143, 156, 173, 196, 223, 255
+             ]
+   - Ccm:
+-      # No stock CCM is available (the Chromatix tuning was not extracted).
+-      # Starting point: the Raspberry Pi IMX708 CCMs (src/ipa/rpi/vc4/data/
+-      # imx708.json), whose AWB gains at ~4700 K (R 2.03, B 1.80) are close
+-      # to the grey world gains of this sensor in daylight (R 2.05, B 1.74).
+-      # Each matrix is then multiplied by one correction Q, the smallest
+-      # change (Frobenius norm) to the IMX708 matrix at 4990 K that keeps
+-      # rows summing to 1 and maps a red-brown wood laminate, seen both in
+-      # a Zenfone capture and in a Pixel 10 Pro reference photo, to hue
+-      # 28 deg / C* 12 (reference: hue 26 deg / C* 14), T22 2026-12-11:
+-      #   Q = [ 1.3123 -0.0904 -0.2220 ; -0.0690 1.0205 0.0495 ;
+-      #         0.0046 -0.0017 0.9961 ]
+-      # One colour patch only: recalibrate with a colour chart.
+-      # T22 round 4: blue column x0.98 (a white balance bias after the grey
+-      # world gains). With converged AWB, the neutral gains fitted against
+-      # Pixel 10 Pro photos of the same scenes were R 1.00-1.04, B 0.96-0.97
+-      # (white LED, daylight, dusk): the Pixel keeps whites slightly warm.
+-      # The bias gives R 1.00-1.03, B 0.99-1.01.
++      # T22 round 6 (2026-12-13): fitted to a Pixel 10 Pro photo of the same
++      # scene under a white LED ceiling light, taken minutes apart (SIFT
++      # homography + ECC, 2048 px reference): 8 coloured objects (red,
++      # orange, yellow, green, blue), a white sheet and the floor tiles
++      # (neutrals, weight 3). Least squares on dE2000 of the rendered patch
++      # means (this tone curve, the round 6 LSC and black level), with a
++      # ridge towards the round 5 matrix and the mean row sum held (the
++      # level is exposure, not colour). It replaces the Raspberry Pi
++      # IMX708 matrices and the round 1/4 corrections; it includes the
++      # saturation, so Adjust saturation is 0.95 instead of 0.92.
++      # One matrix: estimateCCT() gives about 4600 K for daylight and LED
++      # light alike on this sensor, so a ct set would not tell them apart.
++      # Pair, replayed: dE2000 objects 6.2 -> 4.8, chroma 0.81 -> 0.90 of
++      # the reference, floor R/G 1.030 -> 1.008, B/G 0.961 -> 0.958
++      # (Pixel 0.998, 0.981). Other LED scene (2026-12-12 00:02): objects
++      # (exposure normalised) 7.9 -> 7.2, chroma 0.81 -> 0.93. Daylight
++      # (2026-12-11 16:45, reference 30 min apart): objects 8.4 -> 9.4,
++      # chroma 0.98 -> 1.14: the Pixel renders daylight colours less
++      # saturated than LED ones, hence saturation 0.95 as a compromise.
+       ccms:
+-        - ct: 2964
+-          ccm: [    2.2525,   -0.4935,   -0.7438,
+-                  -0.4174,    1.5755,   -0.1549,
+-                   0.1594,   -1.1345,    1.9356 ]
+-        - ct: 3610
+-          ccm: [    2.0618,   -0.4896,   -0.5608,
+-                  -0.4838,    1.7089,   -0.2206,
+-                   0.0026,   -0.5549,    1.5213 ]
+-        - ct: 4640
+-          ccm: [    2.0293,   -0.4855,   -0.5329,
+-                  -0.3932,    1.6995,   -0.3002,
+-                   0.0245,   -0.5749,    1.5195 ]
+-        - ct: 5910
+-          ccm: [    2.0898,   -0.6070,   -0.4731,
+-                  -0.3876,    1.6336,   -0.2411,
+-                  -0.0208,   -0.4101,    1.4023 ]
+-        - ct: 7590
+-          ccm: [    1.8690,   -0.2919,   -0.5657,
+-                  -0.2767,    1.7341,   -0.4484,
+-                   0.0198,   -0.6332,    1.5811 ]
++        - ct: 5000
++          ccm: [   1.9432,  -0.5580,  -0.3626,
++                  -0.5014,   1.7969,  -0.2984,
++                  -0.1413,  -0.5916,   1.7013 ]
+   - Adjust:
+       # Tone, T22 round 2 (2026-12-11): fitted together with the LSC
+       # residual on a capture registered to a Pixel 10 Pro photo of the same
+@@ -157,11 +143,14 @@ algorithms:
+       # (gamma 2.6 / contrast 1.24 / -0.12 EV fits as well); this choice
+       # keeps the AGC target unchanged. Saturation 0.92: the CCM rendered
+       # the organiser objects 14 % more saturated than the reference.
++      # T22 round 6: the CCM now includes the saturation; 0.95 hedges
++      # between LED light (where the Pixel renders colours more saturated)
++      # and daylight, see Ccm.
+       # Paired dE2000 (blurred, sigma 2.5 px) predicted 4.7 -> 2.5 mean,
+       # 10.7 -> 5.8 p95.
+       gamma: 2.2
+       contrast: 1.15
+-      saturation: 0.92
++      saturation: 0.95
+       # Sharpening, T22 round 3: on a focused 1024x768 frame of the same
+       # scene, the luma Laplacian variance went from 0.24 to 0.90 of the
+       # Pixel reference (MTF50 ratio ~0.8 -> 0.8-0.9). The coring threshold
+-- 
+2.56.1
+

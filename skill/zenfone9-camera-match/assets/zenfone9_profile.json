@@ -1,0 +1,72 @@
+{
+  "device": "ASUS Zenfone 9 (AI2202, nombre interno 'DaVinci')",
+  "soc": "Qualcomm Snapdragon 8+ Gen 1 (SM8475) — ISP Qualcomm Spectra triple de 18 bits, HAL CamX/CHI",
+  "_como_completar": "Los campos null son datos que dependen del firmware/driver. Rellénalos con: `adb shell dumpsys media.camera` (CameraCharacteristics por cameraId), los XML del sensor (sensor module: modos, lineLengthPclk, frameLengthLines, vtPixelClk, fórmula de ganancia) o la hoja de datos. Pasa tu copia con --profile.",
+  "cameras": {
+    "main": {
+      "camera_id": null,
+      "sensor": "Sony IMX766",
+      "role": "principal trasera",
+      "resolution_mp": 50,
+      "binned_mp": 12.5,
+      "optical_format": "1/1.56\"",
+      "pixel_um": 1.0,
+      "binned_pixel_um": 2.0,
+      "aperture": 1.9,
+      "focal_35mm": 23.8,
+      "stabilization": "gimbal híbrido de 6 ejes + EIS",
+      "af": "PDAF 2x2 OCL",
+      "iso_range": null,
+      "exposure_time_range_s": [null, 32],
+      "ae_compensation_step_ev": null,
+      "timing": {"line_length_pck": null, "vt_pixel_clk_hz": null, "frame_length_margin_lines": null},
+      "gain": {"base_iso": null, "max_analog_gain": null, "formula_guess": "sony_1024", "formula_verified": false}
+    },
+    "main_2x": {
+      "derived_from": "main",
+      "sensor": "Sony IMX766 (recorte 2x, 12.5 MP)",
+      "role": "zoom 2x sin pérdida (recorte del sensor)",
+      "aperture": 1.9,
+      "focal_35mm": 47.6
+    },
+    "ultrawide": {
+      "camera_id": null,
+      "sensor": "Sony IMX363",
+      "role": "ultra gran angular trasera (113°, macro 4 cm)",
+      "resolution_mp": 12,
+      "optical_format": "1/2.55\"",
+      "pixel_um": 1.4,
+      "aperture": 2.2,
+      "focal_35mm": 14.4,
+      "af": "Dual PDAF",
+      "iso_range": null,
+      "exposure_time_range_s": [null, null],
+      "ae_compensation_step_ev": null,
+      "timing": {"line_length_pck": null, "vt_pixel_clk_hz": null, "frame_length_margin_lines": null},
+      "gain": {"base_iso": null, "max_analog_gain": null, "formula_guess": "sony_512", "formula_verified": false}
+    },
+    "front": {
+      "camera_id": null,
+      "sensor": "Sony IMX663",
+      "role": "frontal (perforación)",
+      "resolution_mp": 12,
+      "optical_format": "1/2.93\"",
+      "pixel_um": 1.22,
+      "aperture": 2.45,
+      "focal_35mm": 27.5,
+      "af": "Dual PDAF",
+      "iso_range": null,
+      "exposure_time_range_s": [null, null],
+      "ae_compensation_step_ev": null,
+      "timing": {"line_length_pck": null, "vt_pixel_clk_hz": null, "frame_length_margin_lines": null},
+      "gain": {"base_iso": null, "max_analog_gain": null, "formula_guess": "sony_1024", "formula_verified": false}
+    }
+  },
+  "fallbacks": {
+    "iso_range": [100, 6400],
+    "exposure_time_range_s": [0.0001, 32],
+    "base_iso": 100,
+    "max_analog_gain": 16,
+    "_nota": "Valores genéricos usados solo cuando el campo de la cámara es null; el informe los marca como 'sin verificar'."
+  }
+}

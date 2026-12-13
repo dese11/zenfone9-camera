@@ -1,0 +1,61 @@
+From b3c88ec57b70cce00729651fb329707e7df28e5f Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:25:14 -0600
+Subject: [PATCH 23/39] ipa: softisp: ai2202: Retune AGC targets for full-frame
+ statistics
+
+Since the statistics cover the whole frame instead of its top-left
+corner, the AGC converges to a different exposure. Emulating the
+SwStatsCpu histogram and the mean luminance AGC on the RAW frames of the
+floor scene, and replaying them against the Pixel reference, the floor
+matches the reference (L* 73) at a target of 0.15 for the IMX766 (0.18
+would be 0.27 EV too bright) and 0.17 for the IMX363 (the round 2 value
+of 0.134 compensated the dark corner and would now be 0.35 EV too dark).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx363.yaml | 9 +++++----
+ src/ipa/softisp/data/imx766.yaml | 6 +++++-
+ 2 files changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx363.yaml b/src/ipa/softisp/data/imx363.yaml
+index 5eeed3a3..39802915 100644
+--- a/src/ipa/softisp/data/imx363.yaml
++++ b/src/ipa/softisp/data/imx363.yaml
+@@ -124,10 +124,11 @@ algorithms:
+       sharpness: 1.5
+       sharpnessThreshold: 0.02
+   - Agc:
+-      # T22 round 2: on the floor scene the ultrawide rendered the floor
+-      # 0.43 EV brighter than both the reference and the main camera (the
+-      # AGC statistics are taken before the strong corner LSC gains).
+-      relativeLuminanceTarget: 0.134
++      # T22 round 3: with statistics over the whole frame, an emulation of
++      # the AGC on the floor scene RAW gives the exposure that matches the
++      # Pixel reference floor (L* 73) at this target. The round 2 value
++      # (0.134) made up for statistics from the dark top-left corner.
++      relativeLuminanceTarget: 0.17
+       # Driver integration margin (IMX363_EXPOSURE_MARGIN).
+       exposureMargin: 10
+       # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index 1f0ae41e..245a6b25 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -136,7 +136,11 @@ algorithms:
+       sharpness: 1.5
+       sharpnessThreshold: 0.02
+   - Agc:
+-      relativeLuminanceTarget: 0.18
++      # T22 round 3: with statistics over the whole frame, an emulation of
++      # the AGC on the floor scene RAW (it reproduces the old corner-only
++      # exposure within 3 %) gives the exposure that matches the Pixel
++      # reference floor (L* 73) at this target; 0.18 would be +0.27 EV.
++      relativeLuminanceTarget: 0.15
+       # Stock coarse integration ends at least 48 lines before frame end.
+       exposureMargin: 48
+       # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
+-- 
+2.56.1
+

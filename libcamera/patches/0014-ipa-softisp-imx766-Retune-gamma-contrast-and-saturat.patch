@@ -1,0 +1,51 @@
+From ca741a475acbc96a2eddf7693d7c2656a8d8284f Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:30:28 -0600
+Subject: [PATCH 14/39] ipa: softisp: imx766: Retune gamma, contrast and
+ saturation
+
+Fit the tone and saturation defaults on the capture registered to the
+reference photo, jointly with the LSC residual. Exposure, gamma and
+contrast are degenerate on that scene, so pick the solution that keeps
+the AGC target: gamma 2.2, contrast 1.15. Lower the saturation to 0.92,
+as the CCM renders the coloured objects of the scene about 14 % more
+saturated than the reference.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx766.yaml | 18 +++++++++++-------
+ 1 file changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index dd79544e..91d5fe2a 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -118,13 +118,17 @@ algorithms:
+                   -0.2767,   1.7341,  -0.4575,
+                    0.0198,  -0.6332,   1.6134 ]
+   - Adjust:
+-      # Tone, T22 2026-12-11: contrast 1.2 (S-curve on linear values, pivot
+-      # 0.5) with gamma 2.6 keeps mid grey (0.18 -> 0.446 vs 0.459) and the
+-      # floor tile level (L* 65, reference 65) but deepens shadows
+-      # (0.01 -> 0.097 vs 0.123) and opens highlights (0.8 -> 0.943 vs
+-      # 0.904), towards the contrast of the reference (L* p95-p5 58.8).
+-      gamma: 2.6
+-      contrast: 1.2
++      # Tone, T22 round 2 (2026-12-11): fitted together with the LSC
++      # residual on a capture registered to a Pixel 10 Pro photo of the same
++      # scene. Exposure, gamma and contrast are degenerate on that scene
++      # (gamma 2.6 / contrast 1.24 / -0.12 EV fits as well); this choice
++      # keeps the AGC target unchanged. Saturation 0.92: the CCM rendered
++      # the organiser objects 14 % more saturated than the reference.
++      # Paired dE2000 (blurred, sigma 2.5 px) predicted 4.7 -> 2.5 mean,
++      # 10.7 -> 5.8 p95.
++      gamma: 2.2
++      contrast: 1.15
++      saturation: 0.92
+   - Agc:
+       relativeLuminanceTarget: 0.18
+       # Stock coarse integration ends at least 48 lines before frame end.
+-- 
+2.56.1
+

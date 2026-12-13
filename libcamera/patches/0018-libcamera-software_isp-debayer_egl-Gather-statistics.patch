@@ -1,0 +1,44 @@
+From 7da65ccbea4f93ce4341b6165bb656228c5736b8 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:07:04 -0600
+Subject: [PATCH 18/39] libcamera: software_isp: debayer_egl: Gather statistics
+ over the whole input
+
+The GPU debayer scales the whole valid input area to the output, but the
+statistics window was set to the output size anchored at (0,0). With a
+1024x768 viewfinder from a 4096x3072 sensor mode, AWB, AGC and AF only
+saw the top-left 1/16 of the image, and AWB froze when that corner was
+dark. Use the native output size, which covers the input minus the
+debayer borders.
+
+Found with the zf9 isp-bench replay tool.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/libcamera/software_isp/debayer_egl.cpp | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 33933b11..3a90375f 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -339,10 +339,12 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
+ 	window_.height = outputCfg.size.height;
+ 
+ 	/*
+-	 * Don't pass x,y from window_ since process() already adjusts for it.
+-	 * But crop the window to 2/3 of its width and height for speedup.
++	 * The shaders scale the whole valid input area to the output, so the
++	 * statistics must cover that area too. Using the output size here
++	 * would restrict AWB, AGC and AF to the top-left corner of the sensor
++	 * whenever the output is smaller than the input.
+ 	 */
+-	stats_->setWindow(Rectangle(window_.size()));
++	stats_->setWindow(Rectangle(nativeOutputSize_));
+ 
+ 	inputBufferCount_ = inputCfg.bufferCount;
+ 	outputBufferCount_ = outputCfg.bufferCount;
+-- 
+2.56.1
+

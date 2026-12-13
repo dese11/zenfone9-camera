@@ -1,0 +1,36 @@
+From 7c1a06ab4d7eaa1c0819ce458d64867e6e61223e Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:58:33 -0600
+Subject: [PATCH 09/24] dt-bindings: media: qcom,sm8475-camss: allow C-PHY
+ endpoints
+
+Accept bus-type (C-PHY or D-PHY) on the CSI ports and drop the clock-lanes
+requirement, which C-PHY endpoints do not have.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ .../devicetree/bindings/media/qcom,sm8475-camss.yaml        | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/media/qcom,sm8475-camss.yaml b/Documentation/devicetree/bindings/media/qcom,sm8475-camss.yaml
+index 94e74920bd5c..b13dae5e3182 100644
+--- a/Documentation/devicetree/bindings/media/qcom,sm8475-camss.yaml
++++ b/Documentation/devicetree/bindings/media/qcom,sm8475-camss.yaml
+@@ -120,8 +120,12 @@ properties:
+                   minimum: 0
+                   maximum: 3
+ 
++              bus-type:
++                enum:
++                  - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
++                  - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
++
+             required:
+-              - clock-lanes
+               - data-lanes
+ 
+ required:
+-- 
+2.56.1
+

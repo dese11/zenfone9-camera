@@ -1,0 +1,7 @@
+#!/bin/sh
+# zf9-isp-bench validate: see tools/isp-bench/README.md
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=${ZF9_ROOT:-$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')}
+PY=${ISP_BENCH_PYTHON:-$ROOT/.local/venv-isp-bench/bin/python}
+[ -x "$PY" ] || { echo "no venv at $PY: run tools/isp-bench/setup-venv.sh" >&2; exit 1; }
+PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m zf9isp validate "$@"

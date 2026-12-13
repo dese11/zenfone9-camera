@@ -1,0 +1,37 @@
+From 32ff8f8d3c121f836f79845353d4f77733f32b83 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:40:25 -0600
+Subject: [PATCH 28/39] ipa: softisp: data: imx363: Allow 3x digital gain
+
+The IMX363 analogue gain stops at 8x. Under a white LED ceiling light
+the ultrawide sat at 50 ms / 8x with a quarter of the AGC target
+luminance, 1.85 EV darker than a Pixel 10 Pro photo of the same scene.
+Allow up to 3x digital gain: the bench replay with 3x is within 0.1 EV
+of the reference.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx363.yaml | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/ipa/softisp/data/imx363.yaml b/src/ipa/softisp/data/imx363.yaml
+index 66d03ecf..e429d0dd 100644
+--- a/src/ipa/softisp/data/imx363.yaml
++++ b/src/ipa/softisp/data/imx363.yaml
+@@ -156,6 +156,12 @@ algorithms:
+       relativeLuminanceTarget: 0.17
+       # Driver integration margin (IMX363_EXPOSURE_MARGIN).
+       exposureMargin: 10
++      # T22 round 4: the analogue gain stops at 8x (stock limit, register
++      # 448). Under a white LED ceiling light the AGC wanted 4.2x more at
++      # 50 ms / 8x; a digital gain of 3 matches the exposure of a Pixel 10
++      # Pro photo of the same scene (4 would match the main camera, but
++      # clips the paper and doubles the noise).
++      maxDigitalGain: 3.0
+       # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
+       defaultMaxFrameDuration: 50000
+       AeConstraintMode:
+-- 
+2.56.1
+

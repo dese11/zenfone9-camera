@@ -1,0 +1,148 @@
+From 57ed8bcc90491f1a10270d3d7d86949e5c187309 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 13:51:13 -0600
+Subject: [PATCH 23/24] media: i2c: imx766: program the analogue gain with the
+ stock 16384 scale
+
+The analogue gain register 0x0204 does work: CalculateExposure() in the
+stock sensor library computes the code as 16384 - 16384 / gain, not
+512 - 512 / gain, so the earlier codes (at most 504, about 1.03x) looked
+like no effect at all. Use the 16384 scale, allow 64x in the 2x2 binned
+mode, and write the analogue gain register again instead of folding it
+into the digital gain.
+
+The digital gain emulation stays available through the use_digital_gain
+module parameter, for comparison.
+
+Assisted-by: Codex:gpt-6.2-sol
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ drivers/media/i2c/imx766.c | 66 ++++++++++++++++++++------------------
+ 1 file changed, 34 insertions(+), 32 deletions(-)
+
+diff --git a/drivers/media/i2c/imx766.c b/drivers/media/i2c/imx766.c
+index 2c80020b7827..1c4e29bf0622 100644
+--- a/drivers/media/i2c/imx766.c
++++ b/drivers/media/i2c/imx766.c
+@@ -47,14 +47,11 @@
+ #define IMX766_REG_FRAME_LENGTH		CCI_REG16(0x0340)
+ #define IMX766_FRAME_LENGTH_MAX		0xffff
+ 
+-/*
+- * Stock realToRegGain is 512 - 512 / gain, so gain = 512 / (512 - code).
+- * The per-mode maximum is 64x for 2x2 binning and 15.84x for the other
+- * modes. Round the maximum codes down to stay within the stock limits.
+- */
++/* CalculateExposure() in the stock sensor library uses 16384 - 16384 / gain. */
+ #define IMX766_REG_ANALOGUE_GAIN	CCI_REG16(0x0204)
+-#define IMX766_GAIN_64X_MAX		504
+-#define IMX766_GAIN_15P84X_MAX		479
++#define IMX766_GAIN_SCALE		16384
++#define IMX766_GAIN_64X_MAX		16128
++#define IMX766_GAIN_15P84X_MAX		15349
+ 
+ /* Stock test pattern blocks 23 and 24 switch digital gain from 1x to 0x. */
+ #define IMX766_REG_DIGITAL_GAIN		CCI_REG16(0x020e)
+@@ -1411,7 +1408,7 @@ static const struct imx766_mode imx766_modes[] = {
+ 		.line_length = 8816,
+ 		.frame_length = 5052,
+ 		.pixel_rate = 1336320000,
+-		.analogue_gain_max = IMX766_GAIN_15P84X_MAX,
++		.analogue_gain_max = IMX766_GAIN_64X_MAX,
+ 		.regs = imx766_2048x1536,
+ 		.num_regs = ARRAY_SIZE(imx766_2048x1536),
+ 	},
+@@ -1437,21 +1434,20 @@ static int imx766_update_exposure_range(struct imx766 *imx766, int vblank)
+ 					max, 1, def);
+ }
+ 
+-/*
+- * The analogue gain register (0x0204) has had no measurable effect on
+- * hardware, while the digital gain (0x020e, 8.8 fixed point) is linear. Until
+- * the analogue gain is understood, the analogue gain control is applied as a
+- * linear 1x..16x factor on top of the digital gain control, so that exposure
+- * algorithms which only drive the analogue gain can brighten the image.
+- */
+-static u32 imx766_total_gain(struct imx766 *imx766)
++static bool use_digital_gain;
++module_param(use_digital_gain, bool, 0444);
++MODULE_PARM_DESC(use_digital_gain, "Emulate analogue gain with digital gain");
++
++static u32 imx766_gain_max(const struct imx766_mode *mode)
+ {
+-	u32 factor = IMX766_DIGITAL_GAIN_MIN +
+-		     (u32)imx766->analogue_gain->val * 15 * IMX766_DIGITAL_GAIN_MIN /
+-		     imx766->analogue_gain->maximum;
+-	u32 gain = imx766->digital_gain->val * factor / IMX766_DIGITAL_GAIN_MIN;
++	u32 max_code;
++
++	if (!use_digital_gain)
++		return mode->analogue_gain_max;
+ 
+-	return clamp(gain, IMX766_DIGITAL_GAIN_MIN, IMX766_DIGITAL_GAIN_MAX);
++	max_code = IMX766_GAIN_SCALE - DIV_ROUND_UP(IMX766_GAIN_SCALE * IMX766_DIGITAL_GAIN_MIN,
++						    IMX766_DIGITAL_GAIN_MAX);
++	return min(mode->analogue_gain_max, max_code);
+ }
+ 
+ static int imx766_set_ctrl(struct v4l2_ctrl *ctrl)
+@@ -1461,7 +1457,7 @@ static int imx766_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	struct regmap *regmap = imx766->regmap;
+ 	int ret = 0;
+ 	int release_ret;
+-	u16 gain;
++	u32 gain;
+ 
+ 	/* Shorten exposure before shortening a frame. */
+ 	if (ctrl->id == V4L2_CID_VBLANK) {
+@@ -1488,8 +1484,20 @@ static int imx766_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	case V4L2_CID_ANALOGUE_GAIN:
+ 	case V4L2_CID_TEST_PATTERN:
+ 	case V4L2_CID_DIGITAL_GAIN:
+-		/* The stock test pattern blocks zero the digital gain. */
+-		gain = imx766->test_pattern->val ? 0 : imx766_total_gain(imx766);
++		gain = imx766->digital_gain->val;
++		if (use_digital_gain) {
++			gain = gain * IMX766_GAIN_SCALE /
++			       (IMX766_GAIN_SCALE - imx766->analogue_gain->val);
++			gain = min(gain, IMX766_DIGITAL_GAIN_MAX);
++		} else {
++			cci_write(regmap, IMX766_REG_ANALOGUE_GAIN,
++				  imx766->analogue_gain->val, &ret);
++		}
++
++		/* The stock black test pattern zeros digital gain. */
++		if (imx766->test_pattern->val)
++			gain = 0;
++
+ 		cci_write(regmap, IMX766_REG_DIGITAL_GAIN, gain, &ret);
+ 		cci_write(regmap, IMX766_REG_SHORT_DIGITAL_GAIN, gain, &ret);
+ 		break;
+@@ -1557,14 +1565,8 @@ static int imx766_init_controls(struct imx766 *imx766)
+ 
+ 	imx766->analogue_gain =
+ 		v4l2_ctrl_new_std(hdl, &imx766_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+-				  0, mode->analogue_gain_max, 1, 0);
++				  0, imx766_gain_max(mode), 1, 0);
+ 
+-	/*
+-	 * 0x020e is 8.8 fixed point (0x0100 = 1x, the stock default). The
+-	 * analogue gain register 0x0204 holds the value written but has had no
+-	 * measurable effect on hardware so far, so digital gain is the only
+-	 * working amplification for now.
+-	 */
+ 	imx766->digital_gain =
+ 		v4l2_ctrl_new_std(hdl, &imx766_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
+ 				  IMX766_DIGITAL_GAIN_MIN, IMX766_DIGITAL_GAIN_MAX,
+@@ -1615,7 +1617,7 @@ static void imx766_update_mode(struct imx766 *imx766,
+ 	__v4l2_ctrl_s_ctrl(imx766->vblank, vblank);
+ 	imx766_update_exposure_range(imx766, vblank);
+ 	__v4l2_ctrl_modify_range(imx766->analogue_gain, 0,
+-				 mode->analogue_gain_max, 1, 0);
++				 imx766_gain_max(mode), 1, 0);
+ }
+ 
+ static int imx766_enable_streams(struct v4l2_subdev *sd,
+-- 
+2.56.1
+

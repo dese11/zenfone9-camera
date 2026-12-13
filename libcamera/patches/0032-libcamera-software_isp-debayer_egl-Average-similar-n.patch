@@ -1,0 +1,435 @@
+From d616234bcbf2ab525e845c08040c0d1131634ddf Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:40:40 -0600
+Subject: [PATCH 32/39] libcamera: software_isp: debayer_egl: Average similar
+ neighbours when denoising
+
+Averaging the RAW pixels of an output pixel halves the noise at 1024x768
+out of a 4096x3072 sensor, but leaves it well above that of a phone ISP
+at high gain.
+
+When denoising, also average the 2x2 quads at the centre of the four
+adjacent output pixels, each with a weight that falls to zero, as a
+Tukey biweight, when its luminance differs from the centre by more than
+a threshold. As for sharpening, the threshold is scaled by the square
+root of the signal to follow the shot noise. Edges and texture above the
+noise keep their contrast while flat areas get smoothed. The quads also
+give the sharpening its centre and neighbour luminances, replacing the
+fetches it made itself, so denoising costs 16 more texture fetches per
+pixel than sharpening alone.
+
+The threshold comes from a new DebayerParams field. With a denoise
+strength of 0 the output stays bit-identical.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ .../internal/software_isp/debayer_params.h    |   1 +
+ src/libcamera/shaders/bayer_1x_packed.frag    | 124 ++++++++++++-----
+ src/libcamera/shaders/bayer_unpacked.frag     | 125 +++++++++++++-----
+ src/libcamera/software_isp/debayer.cpp        |  12 +-
+ src/libcamera/software_isp/debayer_egl.cpp    |   5 +-
+ src/libcamera/software_isp/debayer_egl.h      |   1 +
+ 6 files changed, 195 insertions(+), 73 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index bbb9e881..d0244872 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -28,6 +28,7 @@ struct DebayerParams {
+ 	float sharpness = 0.0;
+ 	float sharpnessThreshold = 0.0;
+ 	float denoise = 0.0;
++	float denoiseThreshold = 0.0;
+ 	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
+ 
+ 	/**
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index 2e78714a..8f889189 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -82,9 +82,13 @@ uniform float sharpness_step;
+ 
+ /*
+  * Denoise: blend the demosaiced pixel with the mean of each colour over the
+- * RAW pixels that the output pixel covers. denoise = 0 disables it.
++ * RAW pixels that the output pixel covers, averaged with the 2x2 quads at the
++ * centre of the four adjacent output pixels when their luminance is within
++ * denoise_threshold (scaled by the square root of the signal, as
++ * sharpness_threshold) of the centre. denoise = 0 disables it.
+  */
+ uniform float denoise;
++uniform float denoise_threshold;
+ 
+ #if defined(APPLY_LSC)
+ uniform sampler2D lsc_tex;
+@@ -126,24 +130,78 @@ vec3 raw_quad_rgb(vec2 p)
+ }
+ 
+ /*
+- * Mean R, G, B of the RAW pixels covered by the output pixel at p: 2x2 quads
+- * aligned on the red pixels, 4x4 RAW pixels when the output is decimated by 3
+- * or more, 2x2 otherwise.
++ * Mean R, G, B of the 2x2 quad at p, whose red pixel is at its top-left
++ * (swap = 0) or bottom-right (swap = 1) corner.
+  */
+-vec3 raw_bin(vec2 p)
++vec3 raw_quad_mean(vec2 p, float swap)
+ {
+-	if (sharpness_step >= 3.0) {
+-		vec2 q = p - 2.0;
+-		q -= mod(q + tex_bayer_first_red, 2.0);
++	p = clamp(p, vec2(0.0), tex_size - 2.0);
++	vec4 v = vec4(raw_pixel(p), raw_pixel(p + vec2(1.0, 0.0)),
++		      raw_pixel(p + vec2(0.0, 1.0)), raw_pixel(p + vec2(1.0, 1.0)));
++	float r = mix(v.x, v.w, swap);
++	float b = mix(v.w, v.x, swap);
++
++	return vec3(r, 0.5 * (v.y + v.z), b);
++}
++
++float rgb_luma(vec3 c)
++{
++	return 0.25 * (c.r + c.g + c.g + c.b);
++}
++
++/*
++ * Denoise the output pixel at p. Returns the mean R, G, B of the RAW pixels
++ * it covers (2x2 quads aligned on the red pixels, 4x4 RAW pixels when the
++ * output is decimated by 3 or more, 2x2 otherwise), averaged with the quads
++ * at the centre of the four adjacent output pixels, each weighted by the
++ * similarity of its luminance. qc and qn return the luminance of the centre
++ * and the mean of the four neighbours, for sharpening.
++ */
++vec3 raw_denoise(vec2 p, float gain, out float qc, out float qn)
++{
++	bool big = sharpness_step >= 3.0;
++	float s = 2.0 * floor(0.5 * sharpness_step + 0.5);
++	vec2 q = p - (big ? 2.0 : 1.0);
++	q -= mod(q + tex_bayer_first_red, 2.0);
++
++	vec3 c;
++	float wc;
++	vec2 o;
++	float swap;
++	if (big) {
+ 		vec3 sum = raw_quad_rgb(q) + raw_quad_rgb(q + vec2(2.0, 0.0)) +
+ 			   raw_quad_rgb(q + vec2(0.0, 2.0)) +
+ 			   raw_quad_rgb(q + vec2(2.0, 2.0));
+-		return sum * vec3(0.25, 0.125, 0.25);
++		c = sum * vec3(0.25, 0.125, 0.25);
++		wc = 4.0;
++		/* Quads centred like the bin, red pixel at the bottom-right. */
++		o = q + 1.0;
++		swap = 1.0;
+ 	} else {
+-		vec2 q = p - 1.0;
+-		q -= mod(q + tex_bayer_first_red, 2.0);
+-		return raw_quad_rgb(q) * vec3(1.0, 0.5, 1.0);
++		c = raw_quad_rgb(q) * vec3(1.0, 0.5, 1.0);
++		wc = 1.0;
++		o = q;
++		swap = 0.0;
+ 	}
++
++	vec3 n0 = raw_quad_mean(o + vec2(s, 0.0), swap);
++	vec3 n1 = raw_quad_mean(o - vec2(s, 0.0), swap);
++	vec3 n2 = raw_quad_mean(o + vec2(0.0, s), swap);
++	vec3 n3 = raw_quad_mean(o - vec2(0.0, s), swap);
++
++	qc = rgb_luma(c);
++	vec4 yn = vec4(rgb_luma(n0), rgb_luma(n1), rgb_luma(n2), rgb_luma(n3));
++	qn = 0.25 * (yn.x + yn.y + yn.z + yn.w);
++
++	/* Same signal scale as apply_sharpen(). */
++	float k = 4.0 / (1.0 / awb.r + 2.0 / awb.g + 1.0 / awb.b) *
++		  gain / (1.0 - blacklevel.g);
++	float h = max(denoise_threshold * sqrt(max(qc - blacklevel.g, 0.0) * k), 1e-6);
++	vec4 x = clamp((yn - qc) * k / h, -1.0, 1.0);
++	vec4 w = (1.0 - x * x) * (1.0 - x * x);
++
++	return (wc * c + w.x * n0 + w.y * n1 + w.z * n2 + w.w * n3) /
++	       (wc + w.x + w.y + w.z + w.w);
+ }
+ 
+ /*
+@@ -312,15 +370,18 @@ void main(void)
+ 			vec3(patterns.wz, C));
+ 
+ 	/*
+-	 * Denoise. The quad luminance at the centre, used for sharpening, is
+-	 * taken from the same mean.
++	 * Denoise. Sharpening then uses the quad luminances that it computed,
++	 * at the centre and at the four neighbours.
+ 	 */
+-	float qbin = 0.0;
+-	if (denoise > 0.0) {
+-		vec3 bin = raw_bin(center_pixel);
+-		rgb = mix(rgb, bin, denoise);
+-		qbin = 0.25 * (bin.r + bin.g + bin.g + bin.b);
+-	}
++#if defined(APPLY_LSC)
++	float lsc_gain = texture2D(lsc_tex, textureOut).g * 4.0;
++#else
++	float lsc_gain = 1.0;
++#endif
++	float qc;
++	float qn;
++	if (denoise > 0.0)
++		rgb = mix(rgb, raw_denoise(center_pixel, lsc_gain, qc, qn), denoise);
+ 
+ 	/*
+ 	 * \todo: Black level normalising, AWB and digital gain could be
+@@ -340,20 +401,15 @@ void main(void)
+ 	rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));
+ 
+ 	if (sharpness > 0.0) {
+-		float s = floor(sharpness_step + 0.5);
+-		float qc = raw_quad(center_pixel);
+-		if (denoise > 0.0)
+-			qc = mix(qc, qbin, denoise);
+-		float qn = 0.25 * (raw_quad(center_pixel + vec2(s, 0.0)) +
+-				   raw_quad(center_pixel - vec2(s, 0.0)) +
+-				   raw_quad(center_pixel + vec2(0.0, s)) +
+-				   raw_quad(center_pixel - vec2(0.0, s)));
+-#if defined(APPLY_LSC)
+-		float gain = texture2D(lsc_tex, textureOut).g * 4.0;
+-#else
+-		float gain = 1.0;
+-#endif
+-		rgb = apply_sharpen(rgb, qc, qn, gain);
++		if (denoise <= 0.0) {
++			float s = floor(sharpness_step + 0.5);
++			qc = raw_quad(center_pixel);
++			qn = 0.25 * (raw_quad(center_pixel + vec2(s, 0.0)) +
++				     raw_quad(center_pixel - vec2(s, 0.0)) +
++				     raw_quad(center_pixel + vec2(0.0, s)) +
++				     raw_quad(center_pixel - vec2(0.0, s)));
++		}
++		rgb = apply_sharpen(rgb, qc, qn, lsc_gain);
+ 	}
+ 
+ 	/* Colour Correction Matrix */
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index b453eb18..9861c68f 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -39,6 +39,7 @@ uniform float           sharpness;
+ uniform float           sharpness_threshold;
+ uniform float           sharpness_step;
+ uniform float           denoise;
++uniform float           denoise_threshold;
+ uniform vec2            tex_step;
+ uniform float           stride_factor;
+ 
+@@ -88,23 +89,78 @@ vec3 raw_quad_rgb(vec2 c, vec2 o)
+ }
+ 
+ /*
+- * Mean R, G, B of the RAW pixels covered by the output pixel at c, whose
+- * position in pixels offset by the first red pixel is p: 2x2 quads aligned on
+- * the red pixels, 4x4 RAW pixels when the output is decimated by 3 or more,
+- * 2x2 otherwise.
++ * Mean R, G, B of the 2x2 quad at offset o from c, whose red pixel is at its
++ * top-left (swap = 0) or bottom-right (swap = 1) corner.
+  */
+-vec3 raw_bin(vec2 c, vec2 p)
++vec3 raw_quad_mean(vec2 c, vec2 o, float swap)
+ {
+-    if (sharpness_step >= 3.0) {
+-        vec2 o = vec2(-2.0) - mod(p - 2.0, 2.0);
+-        vec3 sum = raw_quad_rgb(c, o) + raw_quad_rgb(c, o + vec2(2.0, 0.0)) +
+-                   raw_quad_rgb(c, o + vec2(0.0, 2.0)) +
+-                   raw_quad_rgb(c, o + vec2(2.0, 2.0));
+-        return sum * vec3(0.25, 0.125, 0.25);
++    vec4 v = vec4(raw_pixel(c, o), raw_pixel(c, o + vec2(1.0, 0.0)),
++                  raw_pixel(c, o + vec2(0.0, 1.0)), raw_pixel(c, o + vec2(1.0, 1.0)));
++    float r = mix(v.x, v.w, swap);
++    float b = mix(v.w, v.x, swap);
++
++    return vec3(r, 0.5 * (v.y + v.z), b);
++}
++
++float rgb_luma(vec3 c)
++{
++    return 0.25 * (c.r + c.g + c.g + c.b);
++}
++
++/*
++ * Denoise the output pixel at c, whose position in pixels offset by the first
++ * red pixel is p. Returns the mean R, G, B of the RAW pixels it covers (2x2
++ * quads aligned on the red pixels, 4x4 RAW pixels when the output is
++ * decimated by 3 or more, 2x2 otherwise), averaged with the quads at the
++ * centre of the four adjacent output pixels, each weighted by the similarity
++ * of its luminance. qc and qn return the luminance of the centre and the mean
++ * of the four neighbours, for sharpening.
++ */
++vec3 raw_denoise(vec2 c, vec2 p, float gain, out float qc, out float qn)
++{
++    bool big = sharpness_step >= 3.0;
++    float s = 2.0 * floor(0.5 * sharpness_step + 0.5);
++
++    vec3 m;
++    float wm;
++    vec2 o;
++    float swap;
++    if (big) {
++        vec2 q = vec2(-2.0) - mod(p - 2.0, 2.0);
++        vec3 sum = raw_quad_rgb(c, q) + raw_quad_rgb(c, q + vec2(2.0, 0.0)) +
++                   raw_quad_rgb(c, q + vec2(0.0, 2.0)) +
++                   raw_quad_rgb(c, q + vec2(2.0, 2.0));
++        m = sum * vec3(0.25, 0.125, 0.25);
++        wm = 4.0;
++        /* Quads centred like the bin, red pixel at the bottom-right. */
++        o = q + 1.0;
++        swap = 1.0;
+     } else {
+-        vec2 o = vec2(-1.0) - mod(p - 1.0, 2.0);
+-        return raw_quad_rgb(c, o) * vec3(1.0, 0.5, 1.0);
++        vec2 q = vec2(-1.0) - mod(p - 1.0, 2.0);
++        m = raw_quad_rgb(c, q) * vec3(1.0, 0.5, 1.0);
++        wm = 1.0;
++        o = q;
++        swap = 0.0;
+     }
++
++    vec3 n0 = raw_quad_mean(c, o + vec2(s, 0.0), swap);
++    vec3 n1 = raw_quad_mean(c, o - vec2(s, 0.0), swap);
++    vec3 n2 = raw_quad_mean(c, o + vec2(0.0, s), swap);
++    vec3 n3 = raw_quad_mean(c, o - vec2(0.0, s), swap);
++
++    qc = rgb_luma(m);
++    vec4 yn = vec4(rgb_luma(n0), rgb_luma(n1), rgb_luma(n2), rgb_luma(n3));
++    qn = 0.25 * (yn.x + yn.y + yn.z + yn.w);
++
++    /* Same signal scale as apply_sharpen(). */
++    float k = 4.0 / (1.0 / awb.r + 2.0 / awb.g + 1.0 / awb.b) *
++              gain / (1.0 - blacklevel.g);
++    float h = max(denoise_threshold * sqrt(max(qc - blacklevel.g, 0.0) * k), 1e-6);
++    vec4 x = clamp((yn - qc) * k / h, -1.0, 1.0);
++    vec4 w = (1.0 - x * x) * (1.0 - x * x);
++
++    return (wm * m + w.x * n0 + w.y * n1 + w.z * n2 + w.w * n3) /
++           (wm + w.x + w.y + w.z + w.w);
+ }
+ 
+ vec3 apply_sharpen(vec3 rgb, float qc, float qn, float gain)
+@@ -220,16 +276,18 @@ void main(void) {
+             vec3(PATTERN.yx, C));
+ 
+     /*
+-     * Denoise: blend with the mean of each colour over the RAW pixels that
+-     * the output pixel covers. The quad luminance at the centre, used for
+-     * sharpening, is taken from the same mean.
++     * Denoise. Sharpening then uses the quad luminances that it computed,
++     * at the centre and at the four neighbours.
+      */
+-    float qbin = 0.0;
+-    if (denoise > 0.0) {
+-        vec3 bin = raw_bin(center.xy, floor(center.zw));
+-        rgb = mix(rgb, bin, denoise);
+-        qbin = 0.25 * (bin.r + bin.g + bin.g + bin.b);
+-    }
++#if defined(APPLY_LSC)
++    float lsc_gain = texture2D(lsc_tex, center.xy).g * 4.0;
++#else
++    float lsc_gain = 1.0;
++#endif
++    float qc;
++    float qn;
++    if (denoise > 0.0)
++        rgb = mix(rgb, raw_denoise(center.xy, floor(center.zw), lsc_gain, qc, qn), denoise);
+ 
+     /*
+      * \todo: Black level normalising, AWB and digital gain could be
+@@ -246,20 +304,15 @@ void main(void) {
+     rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));
+ 
+     if (sharpness > 0.0) {
+-        float s = floor(sharpness_step + 0.5);
+-        float qc = raw_quad(center.xy, vec2(0.0));
+-        if (denoise > 0.0)
+-            qc = mix(qc, qbin, denoise);
+-        float qn = 0.25 * (raw_quad(center.xy, vec2(s, 0.0)) +
+-                           raw_quad(center.xy, vec2(-s, 0.0)) +
+-                           raw_quad(center.xy, vec2(0.0, s)) +
+-                           raw_quad(center.xy, vec2(0.0, -s)));
+-#if defined(APPLY_LSC)
+-        float gain = texture2D(lsc_tex, center.xy).g * 4.0;
+-#else
+-        float gain = 1.0;
+-#endif
+-        rgb = apply_sharpen(rgb, qc, qn, gain);
++        if (denoise <= 0.0) {
++            float s = floor(sharpness_step + 0.5);
++            qc = raw_quad(center.xy, vec2(0.0));
++            qn = 0.25 * (raw_quad(center.xy, vec2(s, 0.0)) +
++                         raw_quad(center.xy, vec2(-s, 0.0)) +
++                         raw_quad(center.xy, vec2(0.0, s)) +
++                         raw_quad(center.xy, vec2(0.0, -s)));
++        }
++        rgb = apply_sharpen(rgb, qc, qn, lsc_gain);
+     }
+ 
+     /* Colour Correction Matrix */
+diff --git a/src/libcamera/software_isp/debayer.cpp b/src/libcamera/software_isp/debayer.cpp
+index 79e36466..4d679f48 100644
+--- a/src/libcamera/software_isp/debayer.cpp
++++ b/src/libcamera/software_isp/debayer.cpp
+@@ -61,8 +61,16 @@ namespace libcamera {
+  * \brief Strength of the denoising, from 0.0 (disabled) to 1.0
+  *
+  * The demosaiced pixel is blended, by this amount, with the mean of each
+- * colour over the RAW pixels that the output pixel covers. Only the GPU
+- * debayer implements denoising.
++ * colour over the RAW pixels that the output pixel covers, averaged with the
++ * neighbouring output pixels whose luminance is close enough (see
++ * denoiseThreshold). Only the GPU debayer implements denoising.
++ */
++
++/**
++ * \var DebayerParams::denoiseThreshold
++ * \brief Luminance difference, scaled by the square root of the signal level
++ * as sharpnessThreshold, beyond which a neighbouring output pixel is not used
++ * for denoising, 0.0 to only average the RAW pixels of the output pixel
+  */
+ 
+ /**
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 53ac2c24..234540b5 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -112,6 +112,7 @@ int DebayerEGL::getShaderVariableLocations(void)
+ 	sharpnessThresholdUniformDataIn_ = glGetUniformLocation(programId_, "sharpness_threshold");
+ 	sharpnessStepUniformDataIn_ = glGetUniformLocation(programId_, "sharpness_step");
+ 	denoiseUniformDataIn_ = glGetUniformLocation(programId_, "denoise");
++	denoiseThresholdUniformDataIn_ = glGetUniformLocation(programId_, "denoise_threshold");
+ 
+ 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
+ 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
+@@ -530,7 +531,9 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	 * Denoising
+ 	 */
+ 	glUniform1f(denoiseUniformDataIn_, params.denoise);
+-	LOG(Debayer, Debug) << " denoise " << params.denoise;
++	glUniform1f(denoiseThresholdUniformDataIn_, params.denoiseThreshold);
++	LOG(Debayer, Debug) << " denoise " << params.denoise
++			    << " threshold " << params.denoiseThreshold;
+ 
+ 	return;
+ }
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index 26cf5510..51234caa 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -126,6 +126,7 @@ private:
+ 
+ 	/* Denoising */
+ 	GLint denoiseUniformDataIn_;
++	GLint denoiseThresholdUniformDataIn_;
+ 
+ 	Size nativeOutputSize_;
+ 	Rectangle window_;
+-- 
+2.56.1
+

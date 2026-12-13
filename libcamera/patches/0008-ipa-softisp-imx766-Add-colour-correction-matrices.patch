@@ -1,0 +1,72 @@
+From ec75aba2ee72cfa3fdd191b207a21a10b5c6650b Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 14:53:59 -0600
+Subject: [PATCH 08/39] ipa: softisp: imx766: Add colour correction matrices
+
+The IMX766 tuning file has no CCM, so the debayered camera RGB is
+output as is: colours are dull and shifted towards yellow (a red-brown
+wood laminate renders at C* 4, hue 50 deg instead of C* 14, hue 26 deg
+as rendered by a reference phone).
+
+No stock calibration is available. Start from the Raspberry Pi IMX708
+CCMs, whose AWB colour gains are close to the ones measured on the
+IMX766, and apply a single minimum-norm correction, fitted on that wood
+patch with the white point preserved, to every colour temperature.
+
+The matrices are a first approximation and need a colour chart
+calibration.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx766.yaml | 34 ++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index 80d463e5..f3d63840 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -79,6 +79,40 @@ algorithms:
+               2.191, 1.963, 1.779, 1.632, 1.516, 1.429, 1.369, 1.333, 1.321, 1.333, 1.369, 1.429, 1.516, 1.632, 1.779, 1.963, 2.191,
+               2.326, 2.089, 1.897, 1.744, 1.624, 1.534, 1.472, 1.435, 1.422, 1.435, 1.472, 1.534, 1.624, 1.744, 1.897, 2.089, 2.326
+             ]
++  - Ccm:
++      # No stock CCM is available (the Chromatix tuning was not extracted).
++      # Starting point: the Raspberry Pi IMX708 CCMs (src/ipa/rpi/vc4/data/
++      # imx708.json), whose AWB gains at ~4700 K (R 2.03, B 1.80) are close
++      # to the grey world gains of this sensor in daylight (R 2.05, B 1.74).
++      # Each matrix is then multiplied by one correction Q, the smallest
++      # change (Frobenius norm) to the IMX708 matrix at 4990 K that keeps
++      # rows summing to 1 and maps a red-brown wood laminate, seen both in
++      # a Zenfone capture and in a Pixel 10 Pro reference photo, to hue
++      # 28 deg / C* 12 (reference: hue 26 deg / C* 14), T22 2026-12-11:
++      #   Q = [ 1.3123 -0.0904 -0.2220 ; -0.0690 1.0205 0.0495 ;
++      #         0.0046 -0.0017 0.9961 ]
++      # One colour patch only: recalibrate with a colour chart.
++      ccms:
++        - ct: 2964
++          ccm: [   2.2525,  -0.4935,  -0.7590,
++                  -0.4174,   1.5755,  -0.1581,
++                   0.1594,  -1.1345,   1.9751 ]
++        - ct: 3610
++          ccm: [   2.0618,  -0.4896,  -0.5722,
++                  -0.4838,   1.7089,  -0.2251,
++                   0.0026,  -0.5549,   1.5523 ]
++        - ct: 4640
++          ccm: [   2.0293,  -0.4855,  -0.5438,
++                  -0.3932,   1.6995,  -0.3063,
++                   0.0245,  -0.5749,   1.5505 ]
++        - ct: 5910
++          ccm: [   2.0898,  -0.6070,  -0.4828,
++                  -0.3876,   1.6336,  -0.2460,
++                  -0.0208,  -0.4101,   1.4309 ]
++        - ct: 7590
++          ccm: [   1.8690,  -0.2919,  -0.5772,
++                  -0.2767,   1.7341,  -0.4575,
++                   0.0198,  -0.6332,   1.6134 ]
+   - Adjust:
+   - Agc:
+       relativeLuminanceTarget: 0.18
+-- 
+2.56.1
+

@@ -1,0 +1,70 @@
+From dcd8fddac505448f31bce3bc89800a566edd95ce Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:15:40 -0600
+Subject: [PATCH 20/24] media: i2c: imx766: apply the analogue gain control as
+ digital gain
+
+The analogue gain register has had no measurable effect on hardware, so
+exposure algorithms that only drive V4L2_CID_ANALOGUE_GAIN (libcamera's
+software ISP) could not brighten the image. Apply the analogue gain control
+as a linear 1x..16x factor on the digital gain until the analogue gain is
+understood.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ drivers/media/i2c/imx766.c | 24 ++++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/i2c/imx766.c b/drivers/media/i2c/imx766.c
+index 5a256c5395d4..2c80020b7827 100644
+--- a/drivers/media/i2c/imx766.c
++++ b/drivers/media/i2c/imx766.c
+@@ -1437,6 +1437,23 @@ static int imx766_update_exposure_range(struct imx766 *imx766, int vblank)
+ 					max, 1, def);
+ }
+ 
++/*
++ * The analogue gain register (0x0204) has had no measurable effect on
++ * hardware, while the digital gain (0x020e, 8.8 fixed point) is linear. Until
++ * the analogue gain is understood, the analogue gain control is applied as a
++ * linear 1x..16x factor on top of the digital gain control, so that exposure
++ * algorithms which only drive the analogue gain can brighten the image.
++ */
++static u32 imx766_total_gain(struct imx766 *imx766)
++{
++	u32 factor = IMX766_DIGITAL_GAIN_MIN +
++		     (u32)imx766->analogue_gain->val * 15 * IMX766_DIGITAL_GAIN_MIN /
++		     imx766->analogue_gain->maximum;
++	u32 gain = imx766->digital_gain->val * factor / IMX766_DIGITAL_GAIN_MIN;
++
++	return clamp(gain, IMX766_DIGITAL_GAIN_MIN, IMX766_DIGITAL_GAIN_MAX);
++}
++
+ static int imx766_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct imx766 *imx766 = container_of(ctrl->handler, struct imx766,
+@@ -1463,17 +1480,16 @@ static int imx766_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	case V4L2_CID_EXPOSURE:
+ 		cci_write(regmap, IMX766_REG_EXPOSURE, ctrl->val, &ret);
+ 		break;
+-	case V4L2_CID_ANALOGUE_GAIN:
+-		cci_write(regmap, IMX766_REG_ANALOGUE_GAIN, ctrl->val, &ret);
+-		break;
++
+ 	case V4L2_CID_VBLANK:
+ 		cci_write(regmap, IMX766_REG_FRAME_LENGTH,
+ 			  imx766->mode->height + ctrl->val, &ret);
+ 		break;
++	case V4L2_CID_ANALOGUE_GAIN:
+ 	case V4L2_CID_TEST_PATTERN:
+ 	case V4L2_CID_DIGITAL_GAIN:
+ 		/* The stock test pattern blocks zero the digital gain. */
+-		gain = imx766->test_pattern->val ? 0 : imx766->digital_gain->val;
++		gain = imx766->test_pattern->val ? 0 : imx766_total_gain(imx766);
+ 		cci_write(regmap, IMX766_REG_DIGITAL_GAIN, gain, &ret);
+ 		cci_write(regmap, IMX766_REG_SHORT_DIGITAL_GAIN, gain, &ret);
+ 		break;
+-- 
+2.56.1
+

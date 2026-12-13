@@ -1,0 +1,73 @@
+From b5dd775c1ce6a97d6544579d3658862d82ccb916 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:40:40 -0600
+Subject: [PATCH 34/39] ipa: softisp: ai2202: Enable denoising on the rear
+ cameras
+
+Enable denoising on the IMX766 and IMX363, at full strength from 2x gain
+and 0.75 at 1x, with a threshold of 0.04. As the signal is cleaner, lower
+the sharpening coring threshold to 0.015, and raise the IMX766 sharpening
+to 2.0 to keep its MTF50.
+
+Replayed on the indoor (16x), LED (IMX363 at 8x analogue x 3 digital),
+dusk (8x) and day (1.6x) sessions: floor noise Y -40 %, -60 %, -30 %,
+-10 %; chroma noise -55 %; edge ringing down; floor texture -5 % (IMX766)
+to -14 % (IMX363); MTF50 -9 % to +25 %; paired dE to the Pixel 10 Pro
+references unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx363.yaml |  9 ++++++++-
+ src/ipa/softisp/data/imx766.yaml | 14 ++++++++++++--
+ 2 files changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx363.yaml b/src/ipa/softisp/data/imx363.yaml
+index e429d0dd..3d2e108b 100644
+--- a/src/ipa/softisp/data/imx363.yaml
++++ b/src/ipa/softisp/data/imx363.yaml
+@@ -146,8 +146,15 @@ algorithms:
+       saturation: 0.9
+       # Sharpening, T22 round 3: MTF50 ratio to the Pixel reference 0.70 ->
+       # 0.91 on a focused frame; floor noise at 8x gain +6 %.
++      # T22 round 5: lower coring threshold with denoising.
+       sharpness: 1.5
+-      sharpnessThreshold: 0.02
++      sharpnessThreshold: 0.015
++      # Denoising, T22 round 5, as on the main camera. Replayed on the LED
++      # (8x x 3 digital) and dusk (8x) sessions: floor noise Y -60 % / -40 %,
++      # chroma noise -60 %, edge ringing -45 %, MTF50 -9 % / +3 %, floor
++      # texture (DoG 1-3 px) -14 % / -11 %.
++      denoise: [ 1.0, 0.75, 2.0, 1.0 ]
++      denoiseThreshold: 0.04
+   - Agc:
+       # T22 round 3: with statistics over the whole frame, an emulation of
+       # the AGC on the floor scene RAW gives the exposure that matches the
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index 35b8a34e..a8eed6d4 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -157,8 +157,18 @@ algorithms:
+       # scene, the luma Laplacian variance went from 0.24 to 0.90 of the
+       # Pixel reference (MTF50 ratio ~0.8 -> 0.8-0.9). The coring threshold
+       # keeps the floor noise at 8x gain within +5 %.
+-      sharpness: 1.5
+-      sharpnessThreshold: 0.02
++      # T22 round 5: with denoising, the signal is cleaner and the coring
++      # threshold lower; MTF50 stays at the round 4 level at every gain.
++      sharpness: 2.0
++      sharpnessThreshold: 0.015
++      # Denoising, T22 round 5: full strength from 2x gain (at 1x it mostly
++      # removes aliasing). Replayed on the indoor (16x), dusk (8x) and day
++      # (1.6x) sessions: floor noise Y -40 % / -30 % / -10 %, dark flat
++      # areas -50 % / -45 % / -45 %, chroma noise -55 %, edge ringing
++      # -35 % / -25 % / -10 %, floor texture (DoG 1-3 px) -5 %, MTF50
++      # -5 % / +4 % / +25 %, paired dE to the Pixel unchanged.
++      denoise: [ 1.0, 0.75, 2.0, 1.0 ]
++      denoiseThreshold: 0.04
+   - Agc:
+       # T22 round 3: with statistics over the whole frame, an emulation of
+       # the AGC on the floor scene RAW (it reproduces the old corner-only
+-- 
+2.56.1
+

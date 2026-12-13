@@ -1,0 +1,64 @@
+From 22d64cdf537e8a6345f92d9edba3afba9c0e5341 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:40:40 -0600
+Subject: [PATCH 33/39] ipa: softisp: adjust: Add a denoising threshold
+
+Add a 'denoiseThreshold' tuning key for the denoising threshold of the
+GPU debayer. Like the sharpening threshold, it is given for a gain of 1
+and scaled by the square root of the gain.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/algorithms/adjust.cpp | 8 +++++++-
+ src/ipa/softisp/algorithms/adjust.h   | 1 +
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
+index d147b9c7..58f7a37a 100644
+--- a/src/ipa/softisp/algorithms/adjust.cpp
++++ b/src/ipa/softisp/algorithms/adjust.cpp
+@@ -54,7 +54,9 @@ int Adjust::init(IPAContext &context, const ValueNode &tuningData)
+ 	/*
+ 	 * Denoising strength, from 0 to 1, as a function of the gain
+ 	 * (analogue x digital): a single value or a list of gain, strength
+-	 * pairs. Without it, denoising is disabled.
++	 * pairs. Without it, denoising is disabled. The threshold, in the
++	 * same units as the sharpening one, sets how different neighbouring
++	 * pixels may be and still be averaged.
+ 	 */
+ 	if (tuningData.contains("denoise")) {
+ 		auto denoise = tuningData["denoise"].get<ipa::Pwl>();
+@@ -64,6 +66,8 @@ int Adjust::init(IPAContext &context, const ValueNode &tuningData)
+ 		}
+ 		denoise_ = std::move(*denoise);
+ 	}
++	denoiseThreshold_ = std::max(tuningData["denoiseThreshold"].get<float>(0.0f),
++				     0.0f);
+ 
+ 	context.ctrlMap[&controls::Gamma] =
+ 		ControlInfo(0.1f, 10.0f, defaultGamma_);
+@@ -174,6 +178,8 @@ void Adjust::prepare(IPAContext &context,
+ 	if (!denoise_.empty()) {
+ 		double gain = denoise_.domain().clamp(context.activeState.sharpen.gain);
+ 		params->denoise = std::clamp(denoise_.eval(gain), 0.0, 1.0);
++		params->denoiseThreshold = denoiseThreshold_ *
++			std::sqrt(std::max(context.activeState.sharpen.gain, 1.0));
+ 	}
+ }
+ 
+diff --git a/src/ipa/softisp/algorithms/adjust.h b/src/ipa/softisp/algorithms/adjust.h
+index 2f6699bf..ad4ae151 100644
+--- a/src/ipa/softisp/algorithms/adjust.h
++++ b/src/ipa/softisp/algorithms/adjust.h
+@@ -53,6 +53,7 @@ private:
+ 	float defaultSharpness_ = 0.0f;
+ 	float sharpnessThreshold_ = 0.0f;
+ 	ipa::Pwl denoise_;
++	float denoiseThreshold_ = 0.0f;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+-- 
+2.56.1
+

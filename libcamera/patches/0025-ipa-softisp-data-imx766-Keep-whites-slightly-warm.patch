@@ -1,0 +1,73 @@
+From 9c7cbbb1f3802b0eafa0e546eaf42d6a46d8fe74 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:36:21 -0600
+Subject: [PATCH 25/39] ipa: softisp: data: imx766: Keep whites slightly warm
+
+With the grey world AWB converged, paired comparisons with Pixel 10 Pro
+photos of the same scenes (white LED, daylight, dusk) fit neutral gains
+of R 1.00-1.04 and B 0.96-0.97: the floor rendered slightly cooler than
+the reference. Scale the blue column of every CCM by 0.98, a white
+balance bias after the grey world gains. The fitted gains become
+R 1.00-1.03, B 0.99-1.01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx766.yaml | 35 ++++++++++++++++++--------------
+ 1 file changed, 20 insertions(+), 15 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index 72bd69dc..35b8a34e 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -115,27 +115,32 @@ algorithms:
+       #   Q = [ 1.3123 -0.0904 -0.2220 ; -0.0690 1.0205 0.0495 ;
+       #         0.0046 -0.0017 0.9961 ]
+       # One colour patch only: recalibrate with a colour chart.
++      # T22 round 4: blue column x0.98 (a white balance bias after the grey
++      # world gains). With converged AWB, the neutral gains fitted against
++      # Pixel 10 Pro photos of the same scenes were R 1.00-1.04, B 0.96-0.97
++      # (white LED, daylight, dusk): the Pixel keeps whites slightly warm.
++      # The bias gives R 1.00-1.03, B 0.99-1.01.
+       ccms:
+         - ct: 2964
+-          ccm: [   2.2525,  -0.4935,  -0.7590,
+-                  -0.4174,   1.5755,  -0.1581,
+-                   0.1594,  -1.1345,   1.9751 ]
++          ccm: [    2.2525,   -0.4935,   -0.7438,
++                  -0.4174,    1.5755,   -0.1549,
++                   0.1594,   -1.1345,    1.9356 ]
+         - ct: 3610
+-          ccm: [   2.0618,  -0.4896,  -0.5722,
+-                  -0.4838,   1.7089,  -0.2251,
+-                   0.0026,  -0.5549,   1.5523 ]
++          ccm: [    2.0618,   -0.4896,   -0.5608,
++                  -0.4838,    1.7089,   -0.2206,
++                   0.0026,   -0.5549,    1.5213 ]
+         - ct: 4640
+-          ccm: [   2.0293,  -0.4855,  -0.5438,
+-                  -0.3932,   1.6995,  -0.3063,
+-                   0.0245,  -0.5749,   1.5505 ]
++          ccm: [    2.0293,   -0.4855,   -0.5329,
++                  -0.3932,    1.6995,   -0.3002,
++                   0.0245,   -0.5749,    1.5195 ]
+         - ct: 5910
+-          ccm: [   2.0898,  -0.6070,  -0.4828,
+-                  -0.3876,   1.6336,  -0.2460,
+-                  -0.0208,  -0.4101,   1.4309 ]
++          ccm: [    2.0898,   -0.6070,   -0.4731,
++                  -0.3876,    1.6336,   -0.2411,
++                  -0.0208,   -0.4101,    1.4023 ]
+         - ct: 7590
+-          ccm: [   1.8690,  -0.2919,  -0.5772,
+-                  -0.2767,   1.7341,  -0.4575,
+-                   0.0198,  -0.6332,   1.6134 ]
++          ccm: [    1.8690,   -0.2919,   -0.5657,
++                  -0.2767,    1.7341,   -0.4484,
++                   0.0198,   -0.6332,    1.5811 ]
+   - Adjust:
+       # Tone, T22 round 2 (2026-12-11): fitted together with the LSC
+       # residual on a capture registered to a Pixel 10 Pro photo of the same
+-- 
+2.56.1
+

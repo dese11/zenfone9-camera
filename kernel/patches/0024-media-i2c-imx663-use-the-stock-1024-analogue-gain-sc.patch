@@ -1,0 +1,44 @@
+From b42b0c881f822f6ca80079f695ac91fa8ecdbac6 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:29:17 -0600
+Subject: [PATCH 24/24] media: i2c: imx663: use the stock 1024 analogue gain
+ scale
+
+The stock ASUS AI2202 sensor library computes the analogue gain code as
+1024 - 1024 / gain and clamps the gain to 8x (code 896). The driver took the
+512-based text from the sensormodule and capped the code at 480, which is only
+about 1.88x on hardware. Raise the maximum to 896.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ drivers/media/i2c/imx663.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/i2c/imx663.c b/drivers/media/i2c/imx663.c
+index a2aa08b2f8c3..ea802726dfca 100644
+--- a/drivers/media/i2c/imx663.c
++++ b/drivers/media/i2c/imx663.c
+@@ -56,14 +56,14 @@
+ #define IMX663_REG_MODE_SELECT		CCI_REG8(0x0100)
+ #define IMX663_MODE_STREAMING		BIT(0)
+ 
+-/* Analogue gain: realToRegGain = 512 - (512 / realGain)
+- *                 regToRealGain → gain = 512 / (512 - reg)
+- * Source: stock .entries.txt entries 1018-1019
++/*
++ * Analogue gain: reg = 1024 - 1024 / gain. The sensormodule text says 512, but
++ * the stock com.qti.sensor.imx663_d.so exposure code uses 1024 and clamps the
++ * analogue gain to 1x..8x (reg 896); on hardware reg 480 gives about 1.88x.
+  */
+ #define IMX663_REG_AGAIN		CCI_REG16(0x0204)
+ #define IMX663_AGAIN_MIN		0
+-/* 16x max: reg = 512 - 512/16 = 480 */
+-#define IMX663_AGAIN_MAX		480
++#define IMX663_AGAIN_MAX		896
+ #define IMX663_AGAIN_STEP		1
+ #define IMX663_AGAIN_DEFAULT		0
+ 
+-- 
+2.56.1
+

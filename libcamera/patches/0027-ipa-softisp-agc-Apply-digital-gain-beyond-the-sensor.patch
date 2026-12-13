@@ -1,0 +1,157 @@
+From c9af4673a34ce47dd3637d83140131f25d1c9238 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:40:25 -0600
+Subject: [PATCH 27/39] ipa: softisp: agc: Apply digital gain beyond the sensor
+ limits
+
+When the exposure time and the analogue gain reach their limits, the
+libipa AGC returns the rest of the exposure it wants as a digital gain,
+which the software ISP ignores. A sensor with a low analogue gain limit
+then stays dark: the IMX363 stops at 8x, and on an indoor scene it
+gives a quarter of the luminance the AGC asks for.
+
+Apply that digital gain in the debayer, through the colour gains, up to
+a new maxDigitalGain tuning value (default 1.0, which keeps the current
+behaviour), in auto exposure and gain mode only. The statistics are
+gathered on the RAW frame, before the gain, so the AGC loop does not
+see it. Report the applied value in the DigitalGain metadata, and
+include it in the gain that scales the sharpening coring threshold.
+
+Agc::prepare() multiplies the gains set by Awb::prepare(), so Agc must
+come after Awb in the tuning file, as it does in all of them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/algorithms/adjust.cpp |  8 +++++--
+ src/ipa/softisp/algorithms/agc.cpp    | 32 ++++++++++++++++++++++++++-
+ src/ipa/softisp/algorithms/agc.h      |  1 +
+ src/ipa/softisp/ipa_context.h         |  5 ++++-
+ 4 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
+index 8fc36b39..5b1b7d27 100644
+--- a/src/ipa/softisp/algorithms/adjust.cpp
++++ b/src/ipa/softisp/algorithms/adjust.cpp
+@@ -174,9 +174,13 @@ void Adjust::process(IPAContext &context,
+ 
+ 	metadata.set(controls::Sharpness, frameContext.sharpness);
+ 
+-	/* The noise, hence the sharpening coring threshold, scales with gain. */
++	/*
++	 * The noise, hence the sharpening coring threshold, scales with gain,
++	 * analogue and digital.
++	 */
+ 	if (frameContext.sensor.gain > 0.0)
+-		context.activeState.sharpen.gain = frameContext.sensor.gain;
++		context.activeState.sharpen.gain = frameContext.sensor.gain *
++						   frameContext.digitalGain;
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Adjust, "Adjust")
+diff --git a/src/ipa/softisp/algorithms/agc.cpp b/src/ipa/softisp/algorithms/agc.cpp
+index 8e607d09..20bee9d5 100644
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -7,8 +7,12 @@
+ 
+ #include "agc.h"
+ 
++#include <algorithm>
++
+ #include <libcamera/base/log.h>
+ 
++#include <libcamera/control_ids.h>
++
+ #include <libipa/histogram.h>
+ 
+ namespace libcamera {
+@@ -51,6 +55,12 @@ int Agc::init(IPAContext &context, const ValueNode &tuningData)
+ {
+ 	exposureMargin_ = tuningData["exposureMargin"].get<uint32_t>().value_or(0);
+ 	defaultMaxFrameDuration_ = tuningData["defaultMaxFrameDuration"].get<uint32_t>().value_or(0);
++	/*
++	 * Digital gain applied by the debayer, on top of the colour gains,
++	 * once exposure time and analogue gain have reached their limits.
++	 * 1.0 (the default) disables it.
++	 */
++	maxDigitalGain_ = std::max(tuningData["maxDigitalGain"].get<double>(1.0), 1.0);
+ 	return agc_.init(tuningData, context.camHelper.get(), {
+ 		.sensorInfo = context.sensorInfo,
+ 		.sensorControls = context.sensorControls,
+@@ -78,9 +88,27 @@ void Agc::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t fram
+ }
+ 
+ void Agc::prepare(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+-		  IPAFrameContext &frameContext, [[maybe_unused]] DebayerParams *params)
++		  IPAFrameContext &frameContext, DebayerParams *params)
+ {
+ 	agc_.prepare(context.activeState.agc, frameContext.agc);
++
++	/*
++	 * The AGC splits the exposure it wants into exposure time, analogue
++	 * gain and a remaining digital gain. Apply the latter, up to the
++	 * tuned limit, through the colour gains, in auto mode only. The
++	 * statistics are taken on the RAW frame, before this gain, so the
++	 * AGC loop is not affected by it.
++	 *
++	 * This relies on Awb::prepare() having set params->gains already, Agc
++	 * must come after Awb in the tuning file.
++	 */
++	double digitalGain = 1.0;
++	if (frameContext.agc.autoExposureEnabled && frameContext.agc.autoGainEnabled)
++		digitalGain = std::clamp(context.activeState.agc.automatic.digitalGain,
++					 1.0, maxDigitalGain_);
++
++	frameContext.digitalGain = digitalGain;
++	params->gains = params->gains * digitalGain;
+ }
+ 
+ void Agc::process(IPAContext &context,
+@@ -109,6 +137,8 @@ void Agc::process(IPAContext &context,
+ 	} else {
+ 		agc_.process(context.configuration.agc, context.activeState.agc, frameContext.agc, {}, metadata);
+ 	}
++
++	metadata.set(controls::DigitalGain, frameContext.digitalGain);
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Agc, "Agc")
+diff --git a/src/ipa/softisp/algorithms/agc.h b/src/ipa/softisp/algorithms/agc.h
+index 354a2384..ec870524 100644
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -37,6 +37,7 @@ private:
+ 	AgcAlgorithm agc_;
+ 	uint32_t exposureMargin_;
+ 	uint32_t defaultMaxFrameDuration_;
++	double maxDigitalGain_;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/ipa/softisp/ipa_context.h b/src/ipa/softisp/ipa_context.h
+index 0d766510..4b8cca3a 100644
+--- a/src/ipa/softisp/ipa_context.h
++++ b/src/ipa/softisp/ipa_context.h
+@@ -59,7 +59,7 @@ struct IPAActiveState {
+ 	} knobs;
+ 
+ 	struct {
+-		/* Analogue gain of the last frame with statistics */
++		/* Analogue x digital gain of the last frame with statistics */
+ 		double gain;
+ 	} sharpen;
+ 
+@@ -80,6 +80,9 @@ struct IPAFrameContext : public FrameContext {
+ 		double gain;
+ 	} sensor;
+ 
++	/* Gain applied by the debayer beyond the sensor limits (Agc) */
++	double digitalGain = 1.0;
++
+ 	float gamma;
+ 	std::optional<float> contrast;
+ 	std::optional<float> saturation;
+-- 
+2.56.1
+

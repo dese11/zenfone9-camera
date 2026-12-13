@@ -1,0 +1,114 @@
+From d703e98fa7440651c0054f0dc0c4043be6873df1 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:11:32 -0600
+Subject: [PATCH 04/39] ipa: softisp: agc: cap the default frame duration from
+ tuning
+
+Without FrameDurationLimits from the application (Snapshot sets none), the
+AGC let the IMX766 frame grow to the sensor maximum, so a dim preview fell to
+~11 fps. Add defaultMaxFrameDuration (us) to the AGC tuning and set it to
+50 ms for the IMX766: the preview stays at 20 fps and gain makes up the rest.
+Explicit FrameDurationLimits still override it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/libipa/agc.cpp             | 8 ++++++++
+ src/ipa/libipa/agc.h               | 1 +
+ src/ipa/softisp/algorithms/agc.cpp | 3 +++
+ src/ipa/softisp/algorithms/agc.h   | 1 +
+ src/ipa/softisp/data/imx766.yaml   | 2 ++
+ 5 files changed, 15 insertions(+)
+
+diff --git a/src/ipa/libipa/agc.cpp b/src/ipa/libipa/agc.cpp
+index 38aff9c6..1783f23b 100644
+--- a/src/ipa/libipa/agc.cpp
++++ b/src/ipa/libipa/agc.cpp
+@@ -264,6 +264,10 @@ namespace agc {
+  * \var AgcAlgorithm::ConfigurationParams::ctrlMap
+  * \brief ControlInfoMap::Map to update with controls
+  *
++ * \var AgcAlgorithm::ConfigurationParams::defaultMaxFrameDuration
++ * \brief Longest frame in microseconds used while the application sets no
++ * FrameDurationLimits (zero keeps the sensor maximum)
++ *
+  * \var AgcAlgorithm::ConfigurationParams::exposureMargin
+  * \brief Integration margin in lines for IPAs that program VBLANK (zero disables)
+  *
+@@ -458,6 +462,10 @@ int AgcAlgorithm::configure(agc::Session &session, agc::ActiveState &state,
+ 	state.exposureValue = 0;
+ 	state.minFrameDuration = session.minFrameDuration;
+ 	state.maxFrameDuration = session.maxFrameDuration;
++	if (config.defaultMaxFrameDuration)
++		state.maxFrameDuration = std::clamp<utils::Duration>(
++			std::chrono::microseconds(config.defaultMaxFrameDuration),
++			session.minFrameDuration, session.maxFrameDuration);
+ 
+ 	/*
+ 	 * The IPA control maps keep their states, so the removal is necessary.
+diff --git a/src/ipa/libipa/agc.h b/src/ipa/libipa/agc.h
+index a59601c9..e902a8e4 100644
+--- a/src/ipa/libipa/agc.h
++++ b/src/ipa/libipa/agc.h
+@@ -130,6 +130,7 @@ public:
+ 		ControlInfoMap::Map &ctrlMap;
+ 		bool autoAllowed = true;
+ 		uint32_t exposureMargin = 0;
++		uint32_t defaultMaxFrameDuration = 0;
+ 	};
+ 
+ 	struct ProcessParams {
+diff --git a/src/ipa/softisp/algorithms/agc.cpp b/src/ipa/softisp/algorithms/agc.cpp
+index 02ea6cfe..8e607d09 100644
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -50,11 +50,13 @@ private:
+ int Agc::init(IPAContext &context, const ValueNode &tuningData)
+ {
+ 	exposureMargin_ = tuningData["exposureMargin"].get<uint32_t>().value_or(0);
++	defaultMaxFrameDuration_ = tuningData["defaultMaxFrameDuration"].get<uint32_t>().value_or(0);
+ 	return agc_.init(tuningData, context.camHelper.get(), {
+ 		.sensorInfo = context.sensorInfo,
+ 		.sensorControls = context.sensorControls,
+ 		.ctrlMap = context.ctrlMap,
+ 		.exposureMargin = exposureMargin_,
++		.defaultMaxFrameDuration = defaultMaxFrameDuration_,
+ 	});
+ }
+ 
+@@ -65,6 +67,7 @@ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &co
+ 		.sensorControls = context.sensorControls,
+ 		.ctrlMap = context.ctrlMap,
+ 		.exposureMargin = exposureMargin_,
++		.defaultMaxFrameDuration = defaultMaxFrameDuration_,
+ 	});
+ }
+ 
+diff --git a/src/ipa/softisp/algorithms/agc.h b/src/ipa/softisp/algorithms/agc.h
+index 6b24304f..354a2384 100644
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -36,6 +36,7 @@ public:
+ private:
+ 	AgcAlgorithm agc_;
+ 	uint32_t exposureMargin_;
++	uint32_t defaultMaxFrameDuration_;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index cde20046..24249308 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -12,6 +12,8 @@ algorithms:
+       relativeLuminanceTarget: 0.18
+       # Stock coarse integration ends at least 48 lines before frame end.
+       exposureMargin: 48
++      # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
++      defaultMaxFrameDuration: 50000
+       AeConstraintMode:
+         Normal:
+           upper:
+-- 
+2.56.1
+

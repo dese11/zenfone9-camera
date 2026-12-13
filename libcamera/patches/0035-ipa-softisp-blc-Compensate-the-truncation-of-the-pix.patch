@@ -1,0 +1,173 @@
+From 036d2b5885d64c0ce91156c14b6c1f2cd133708e Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:51:53 -0600
+Subject: [PATCH 35/39] ipa: softisp: blc: Compensate the truncation of the
+ pixel LSBs
+
+The GPU debayer and the CPU statistics only use the 8 most significant
+bits of each pixel. With noise, the dropped low bits are uniformly
+distributed, so the truncation lowers the mean of every pixel by
+(2^n - 1) / 2^(n + 1) of an 8-bit step for n dropped bits: 0.375 for
+RAW10. Subtracting the full black level then crushes dark areas by that
+offset, multiplied by the lens shading, white balance and digital gains.
+
+On the ASUS AI2202 ultrawide under a white LED ceiling light (8x
+analogue, 3x digital, red gain 2.3, corner LSC gains up to 4x), the dark
+left side of the frame turned green-cyan: floor a* -8.4 against -1.8 at
+the centre. Lowering the black level by 0.375 brings it to -2.4. The
+grey world means are 2-5 % higher in such dim scenes.
+
+Keep the 8-bit black level for the histogram based algorithms, add an
+effective black level for the debayer parameters and the AWB means, and
+lower it only when the black level is known (tuning file or camera
+sensor helper): the one estimated from the histogram already comes from
+truncated data.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/algorithms/awb.cpp | 27 ++++++++++++------------
+ src/ipa/softisp/algorithms/blc.cpp | 33 +++++++++++++++++++++++++++++-
+ src/ipa/softisp/algorithms/blc.h   |  1 +
+ src/ipa/softisp/ipa_context.h      |  2 ++
+ 4 files changed, 48 insertions(+), 15 deletions(-)
+
+diff --git a/src/ipa/softisp/algorithms/awb.cpp b/src/ipa/softisp/algorithms/awb.cpp
+index fb9bcb06..8153d89d 100644
+--- a/src/ipa/softisp/algorithms/awb.cpp
++++ b/src/ipa/softisp/algorithms/awb.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "awb.h"
+ 
++#include <algorithm>
+ #include <stdint.h>
+ 
+ #include <libcamera/base/log.h>
+@@ -117,7 +118,7 @@ SoftIspAwbStats Awb::calculateRgbMeans(IPAContext &context,
+ 	if (!stats->valid)
+ 		return {};
+ 
+-	const uint8_t blackLevel = context.activeState.blc.level;
++	const double blackLevel = context.activeState.blc.effectiveLevel;
+ 
+ 	const uint64_t nPixels = stats->numPixels_;
+ 
+@@ -132,20 +133,18 @@ SoftIspAwbStats Awb::calculateRgbMeans(IPAContext &context,
+ 	/*
+ 	 * Black level must be subtracted to get the correct AWB ratios, they
+ 	 * would be off if they were computed from the whole brightness range
+-	 * rather than from the sensor range.
++	 * rather than from the sensor range. Keep the means at least
++	 * minValid.
+ 	 */
+-	const uint64_t offset = blackLevel * nPixels;
+-	const uint64_t minValid = 1;
+-
+-	/*
+-	 * Make sure the sums are at least minValid, while preventing unsigned
+-	 * integer underflow.
+-	 */
+-	const RGB<uint64_t> sum = stats->sum_.max(offset + minValid) - offset;
+-
+-	RGB<double> rgbMeans = { { static_cast<double>(sum.r()) / nPixels,
+-				   static_cast<double>(sum.g()) / nPixels,
+-				   static_cast<double>(sum.b()) / nPixels } };
++	const double minValid = 1.0 / nPixels;
++	auto mean = [&](uint64_t sum) {
++		return std::max(static_cast<double>(sum) / nPixels - blackLevel,
++				minValid);
++	};
++
++	RGB<double> rgbMeans = { { mean(stats->sum_.r()),
++				   mean(stats->sum_.g()),
++				   mean(stats->sum_.b()) } };
+ 
+ 	return SoftIspAwbStats(rgbMeans);
+ }
+diff --git a/src/ipa/softisp/algorithms/blc.cpp b/src/ipa/softisp/algorithms/blc.cpp
+index c7714aa3..5e1e8e44 100644
+--- a/src/ipa/softisp/algorithms/blc.cpp
++++ b/src/ipa/softisp/algorithms/blc.cpp
+@@ -56,6 +56,35 @@ int BlackLevel::configure(IPAContext &context,
+ 
+ 	context.activeState.blc.level =
+ 		context.configuration.black.level.value_or(16);
++
++	/*
++	 * The statistics and the debayering only use the 8 most significant
++	 * bits of each pixel: the dropped low bits truncate the value. With
++	 * noise, the low bits are uniformly distributed, and the truncation
++	 * lowers the mean of every pixel by (2^n - 1) / 2^(n + 1) of an 8-bit
++	 * step for n dropped bits (0.375 for RAW10). Subtract a black level
++	 * lowered by the same amount, else dark areas are crushed by that
++	 * offset multiplied by the lens shading, white balance and digital
++	 * gains, which tints the shadows (green-cyan for RGGB sensors, whose
++	 * red and blue gains are large) and darkens the corners at high gain.
++	 *
++	 * This only applies to a known black level: the one estimated from
++	 * the histogram already comes from truncated data.
++	 */
++	truncation_ = 0.0;
++	const unsigned int bpp = context.sensorInfo.bitsPerPixel;
++	if (context.configuration.black.level.has_value() && bpp > 8) {
++		const double step = 1 << (bpp - 8);
++		truncation_ = (step - 1.0) / (2.0 * step);
++	}
++	context.activeState.blc.effectiveLevel =
++		context.activeState.blc.level - truncation_;
++
++	LOG(IPASoftIspBL, Debug)
++		<< "Black level " << static_cast<unsigned int>(context.activeState.blc.level)
++		<< ", " << truncation_ << " lower for the truncation of "
++		<< bpp << " bit data";
++
+ 	return 0;
+ }
+ 
+@@ -65,7 +94,7 @@ void BlackLevel::prepare(IPAContext &context,
+ 			 DebayerParams *params)
+ {
+ 	/* Latch the blacklevel gain so GPUISP can apply. */
+-	params->blackLevel = RGB<double>(context.activeState.blc.level / 255.0f);
++	params->blackLevel = RGB<double>(context.activeState.blc.effectiveLevel / 255.0);
+ }
+ 
+ void BlackLevel::process(IPAContext &context,
+@@ -117,6 +146,8 @@ void BlackLevel::process(IPAContext &context,
+ 		seen += histogram[i];
+ 		if (seen >= pixelThreshold) {
+ 			context.activeState.blc.level = i * histogramRatio;
++			context.activeState.blc.effectiveLevel =
++				context.activeState.blc.level;
+ 			context.activeState.blc.lastExposure = frameContext.sensor.exposure;
+ 			context.activeState.blc.lastGain = frameContext.sensor.gain;
+ 			LOG(IPASoftIspBL, Debug)
+diff --git a/src/ipa/softisp/algorithms/blc.h b/src/ipa/softisp/algorithms/blc.h
+index 1d602927..74921015 100644
+--- a/src/ipa/softisp/algorithms/blc.h
++++ b/src/ipa/softisp/algorithms/blc.h
+@@ -35,6 +35,7 @@ public:
+ 
+ private:
+ 	std::optional<uint8_t> definedLevel_;
++	double truncation_ = 0.0;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/ipa/softisp/ipa_context.h b/src/ipa/softisp/ipa_context.h
+index 4b8cca3a..21844e7a 100644
+--- a/src/ipa/softisp/ipa_context.h
++++ b/src/ipa/softisp/ipa_context.h
+@@ -44,6 +44,8 @@ struct IPAActiveState {
+ 
+ 	struct {
+ 		uint8_t level;
++		/* Black level of the 8-bit data seen by the ISP, see blc.cpp */
++		double effectiveLevel;
+ 		uint32_t lastExposure;
+ 		double lastGain;
+ 	} blc;
+-- 
+2.56.1
+

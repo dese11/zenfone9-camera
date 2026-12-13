@@ -1,0 +1,47 @@
+From 6ee1568790342dc7e399b0f868d085c2ccde340c Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:01:17 -0600
+Subject: [PATCH 11/24] arm64: dts: qcom: sm8475-asus-ai2202: IMX363 DVDD at
+ 1.056 V
+
+1.05 V is not on the PM8010 LDO 8 mV grid, so the regulator core rounded the
+range to 1.056-1.048 V and the whole regulators-3 block failed to probe,
+leaving IMX766 and IMX363 waiting for supplies. 1.056 V is within the stock
+0.952-1.144 V range.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+index ac546f658d6f..42a2c7f0af7c 100644
+--- a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
++++ b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+@@ -380,10 +380,10 @@ vreg_l1i_1p1: ldo1 {
+ 		};
+ 
+ 		/* IMX363 DVDD (stock 0.952-1.144 V) */
+-		vreg_l2i_1p05: ldo2 {
++		vreg_l2i_1p056: ldo2 {
+ 			regulator-name = "pm8010i_l2";
+-			regulator-min-microvolt = <1050000>;
+-			regulator-max-microvolt = <1050000>;
++			regulator-min-microvolt = <1056000>;
++			regulator-max-microvolt = <1056000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+@@ -582,7 +582,7 @@ camera@1a {
+ 
+ 		dovdd-supply = <&vreg_l6j_1p8>;
+ 		avdd-supply = <&vreg_l4i_2p8>;
+-		dvdd-supply = <&vreg_l2i_1p05>;
++		dvdd-supply = <&vreg_l2i_1p056>;
+ 
+ 		/* stock sensor-position yaw 180 (rear), roll 90 */
+ 		orientation = <1>;
+-- 
+2.56.1
+

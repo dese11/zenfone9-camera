@@ -1,0 +1,56 @@
+From bdc0ab0e1a6540f96a5bcc3e905797a8449c65c1 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:17:11 -0600
+Subject: [PATCH 21/39] ipa: softisp: ai2202: Enable sharpening on the rear
+ cameras
+
+Set sharpness 1.5 and a coring threshold of 0.02 for the IMX766 main
+and IMX363 ultrawide cameras. Against a Pixel photo of the same scene,
+the main camera luma Laplacian variance goes from 0.24 to 0.90 of the
+reference and the ultrawide MTF50 from 0.70 to 0.91 of it, while the
+noise of a flat area at 8x analogue gain grows by 5-6 %.
+
+The front camera is left unchanged for lack of a reference.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx363.yaml | 4 ++++
+ src/ipa/softisp/data/imx766.yaml | 6 ++++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/src/ipa/softisp/data/imx363.yaml b/src/ipa/softisp/data/imx363.yaml
+index 5512a59d..6ff77952 100644
+--- a/src/ipa/softisp/data/imx363.yaml
++++ b/src/ipa/softisp/data/imx363.yaml
+@@ -113,6 +113,10 @@ algorithms:
+       # Same rendering as the main camera (imx766.yaml).
+       gamma: 2.2
+       contrast: 1.15
++      # Sharpening, T22 round 3: MTF50 ratio to the Pixel reference 0.70 ->
++      # 0.91 on a focused frame; floor noise at 8x gain +6 %.
++      sharpness: 1.5
++      sharpnessThreshold: 0.02
+   - Agc:
+       # T22 round 2: on the floor scene the ultrawide rendered the floor
+       # 0.43 EV brighter than both the reference and the main camera (the
+diff --git a/src/ipa/softisp/data/imx766.yaml b/src/ipa/softisp/data/imx766.yaml
+index 91d5fe2a..1f0ae41e 100644
+--- a/src/ipa/softisp/data/imx766.yaml
++++ b/src/ipa/softisp/data/imx766.yaml
+@@ -129,6 +129,12 @@ algorithms:
+       gamma: 2.2
+       contrast: 1.15
+       saturation: 0.92
++      # Sharpening, T22 round 3: on a focused 1024x768 frame of the same
++      # scene, the luma Laplacian variance went from 0.24 to 0.90 of the
++      # Pixel reference (MTF50 ratio ~0.8 -> 0.8-0.9). The coring threshold
++      # keeps the floor noise at 8x gain within +5 %.
++      sharpness: 1.5
++      sharpnessThreshold: 0.02
+   - Agc:
+       relativeLuminanceTarget: 0.18
+       # Stock coarse integration ends at least 48 lines before frame end.
+-- 
+2.56.1
+

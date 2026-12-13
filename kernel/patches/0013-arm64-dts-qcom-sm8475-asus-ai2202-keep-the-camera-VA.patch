@@ -1,0 +1,42 @@
+From c3e7f375d3b3c06f5879de5ff88cf7ea662bb20e Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:24:55 -0600
+Subject: [PATCH 13/24] arm64: dts: qcom: sm8475-asus-ai2202: keep the camera
+ VAF rails on
+
+The stock sensor nodes power cam_vaf (pm8010i l5 for IMX363, l7 for IMX766)
+with the sensor: it feeds the AF actuator on the same CCI master. Left
+unpowered, the actuator loads the bus and CCI writes time out intermittently.
+Keep both rails on until an actuator driver owns them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+index c2688ba56ded..c50ddba8f7e7 100644
+--- a/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
++++ b/arch/arm64/boot/dts/qcom/sm8475-asus-ai2202.dts
+@@ -409,6 +409,8 @@ vreg_l5i_2p8: ldo5 {
+ 			regulator-min-microvolt = <2800000>;
+ 			regulator-max-microvolt = <2800000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			/* camera VAF: the AF actuator shares the sensor CCI bus and must not float */
++			regulator-always-on;
+ 		};
+ 
+ 		/* IMX766 "cam_v_custom1" */
+@@ -427,6 +429,8 @@ vreg_l7i_2p8: ldo7 {
+ 			regulator-min-microvolt = <2800000>;
+ 			regulator-max-microvolt = <2800000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			/* camera VAF: the AF actuator shares the sensor CCI bus and must not float */
++			regulator-always-on;
+ 		};
+ 	};
+ 
+-- 
+2.56.1
+

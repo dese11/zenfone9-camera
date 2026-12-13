@@ -1,0 +1,102 @@
+From 55f113e70eadd0b3b3584fbe0e527d8f3378ea71 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:54:44 -0600
+Subject: [PATCH 38/39] ipa: softisp: ai2202: Fit the selfie camera exposure
+ and balance
+
+First fit of the IMX663 against a Pixel 10 Pro selfie of the same white
+ceiling and LED ceiling light, taken minutes apart.
+
+The AGC upper constraint held the top 2 % of the histogram below 0.98.
+With the lamp covering 3 % of the frame, it set the exposure about 1.2
+EV below the Pixel: ceiling L* 28 (Pixel 41), white wall 29 (Pixel 59).
+Constrain the 90-98 % band to 0.38 instead: the lamp clips, which the
+Pixel avoids with HDR, and the ceiling comes to L* 42.5 and the wall to
+62 (emulated AGC and replay). Without a lamp the band stays below the
+limit at the target exposure on every bench session (0.24-0.40).
+
+Scale the red rows of the CCMs by 1.01 and the blue rows by 0.975: the
+ceiling R/G 1.013 -> 1.019 and B/G 0.981 -> 0.967 (Pixel 1.035, 0.956),
+whites as warm as on the rear cameras. The AWB start gains already match
+the converged grey world gains of this scene within 2 %. The colour
+matrices and the saturation cannot be fitted from this scene, which has
+no coloured surfaces.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx663.yaml | 39 +++++++++++++++++++++-----------
+ 1 file changed, 26 insertions(+), 13 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx663.yaml b/src/ipa/softisp/data/imx663.yaml
+index 9075ee6a..28c2c4ec 100644
+--- a/src/ipa/softisp/data/imx663.yaml
++++ b/src/ipa/softisp/data/imx663.yaml
+@@ -117,27 +117,32 @@ algorithms:
+       # gains of this sensor in daylight (R 2.33, B 1.70 at ~5300 K) are
+       # close to the IMX708 ones at 5750 K (R 2.34, B 1.60). Recalibrate
+       # with a colour chart.
++      # T22 round 6: red rows x1.01, blue rows x0.975, a white balance bias
++      # fitted to a Pixel 10 Pro selfie of the same white ceiling under a
++      # white LED light: ceiling R/G 1.013 -> 1.019, B/G 0.981 -> 0.967,
++      # b* +1.4 -> +2.3 (Pixel 1.035, 0.956, +3.2); a white wall b* +1.7
++      # -> +3.0 (Pixel +1.4). The rear cameras keep whites as warm.
+       ccms:
+         - ct: 2964
+-          ccm: [   1.7213,  -0.4596,  -0.2617,
++          ccm: [   1.7385,  -0.4642,  -0.2643,
+                   -0.3004,   1.5692,  -0.2688,
+-                   0.1513,  -1.1329,   1.9816 ]
++                   0.1475,  -1.1046,   1.9321 ]
+         - ct: 3610
+-          ccm: [   1.5447,  -0.3508,  -0.1939,
++          ccm: [   1.5601,  -0.3543,  -0.1958,
+                   -0.3699,   1.6793,  -0.3094,
+-                  -0.0052,  -0.5520,   1.5572 ]
++                  -0.0051,  -0.5382,   1.5183 ]
+         - ct: 4640
+-          ccm: [   1.5297,  -0.3517,  -0.1780,
++          ccm: [   1.5450,  -0.3552,  -0.1798,
+                   -0.2831,   1.6710,  -0.3879,
+-                   0.0169,  -0.5721,   1.5552 ]
++                   0.0165,  -0.5578,   1.5163 ]
+         - ct: 5910
+-          ccm: [   1.5688,  -0.4216,  -0.1472,
++          ccm: [   1.5845,  -0.4258,  -0.1487,
+                   -0.2727,   1.5935,  -0.3208,
+-                  -0.0286,  -0.4066,   1.4352 ]
++                  -0.0279,  -0.3964,   1.3993 ]
+         - ct: 7590
+-          ccm: [   1.4142,  -0.2109,  -0.2033,
++          ccm: [   1.4283,  -0.2130,  -0.2053,
+                   -0.1765,   1.7173,  -0.5409,
+-                   0.0130,  -0.6311,   1.6181 ]
++                   0.0127,  -0.6153,   1.5776 ]
+   - Adjust:
+       # Same rendering as the main camera (imx766.yaml).
+       gamma: 2.2
+@@ -150,10 +155,18 @@ algorithms:
+       exposureMargin: 8
+       # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
+       defaultMaxFrameDuration: 50000
++      # T22 round 6: the selfie camera often has a ceiling light in view.
++      # With the top 2 % of the histogram held below 0.98, a lamp covering
++      # 3 % of the frame set the exposure: against a Pixel 10 Pro selfie
++      # of the same ceiling, the ceiling came out at L* 28 (Pixel 41) and
++      # a white wall at 29 (Pixel 59). Constrain the 90-98 % band instead:
++      # the lamp clips (the Pixel keeps it with HDR), the ceiling comes to
++      # L* 42 and the wall to 61. Without a lamp the band stays below 0.38
++      # at the target (0.24-0.40 on the bench sessions).
+       AeConstraintMode:
+         Normal:
+           upper:
+-            qLo: 0.98
+-            qHi: 1.0
+-            yTarget: 0.98
++            qLo: 0.9
++            qHi: 0.98
++            yTarget: 0.38
+ ...
+-- 
+2.56.1
+

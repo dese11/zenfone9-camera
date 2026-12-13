@@ -1,0 +1,178 @@
+From 823916a9e53ebb094405905f92b9cd2d028fb1b4 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:14:46 -0600
+Subject: [PATCH 20/39] ipa: softisp: adjust: Support sharpening
+
+Expose the Sharpness control and fill the new sharpening debayer
+parameters. The tuning file may set the default strength (sharpness)
+and the coring threshold at unity gain (sharpnessThreshold). The
+threshold is scaled by the square root of the analogue gain of the last
+frame with statistics, as the noise is. Without tuning, sharpening stays
+disabled.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/algorithms/adjust.cpp | 39 ++++++++++++++++++++++++++-
+ src/ipa/softisp/algorithms/adjust.h   |  2 ++
+ src/ipa/softisp/ipa_context.h         |  7 +++++
+ src/ipa/softisp/softisp.cpp           |  2 ++
+ 4 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
+index 7e967cb6..8fc36b39 100644
+--- a/src/ipa/softisp/algorithms/adjust.cpp
++++ b/src/ipa/softisp/algorithms/adjust.cpp
+@@ -8,6 +8,9 @@
+ 
+ #include "adjust.h"
+ 
++#include <algorithm>
++#include <cmath>
++
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/utils.h>
+ 
+@@ -21,6 +24,8 @@ namespace ipa::softisp::algorithms {
+ 
+ constexpr float kDefaultContrast = 1.0f;
+ constexpr float kDefaultSaturation = 1.0f;
++constexpr float kDefaultSharpness = 0.0f;
++constexpr float kMaxSharpness = 4.0f;
+ 
+ LOG_DEFINE_CATEGORY(IPASoftIspAdjust)
+ 
+@@ -35,6 +40,16 @@ int Adjust::init(IPAContext &context, const ValueNode &tuningData)
+ 	defaultContrast_ = tuningData["contrast"].get<float>();
+ 	defaultSaturation_ = tuningData["saturation"].get<float>();
+ 
++	/*
++	 * Sharpening strength and coring threshold. The threshold is given
++	 * for an analogue gain of 1 and in units of the square root of the
++	 * normalised signal, it follows the shot noise of the sensor.
++	 */
++	defaultSharpness_ = std::clamp(tuningData["sharpness"].get<float>(kDefaultSharpness),
++				       0.0f, kMaxSharpness);
++	sharpnessThreshold_ = std::max(tuningData["sharpnessThreshold"].get<float>(0.0f),
++				       0.0f);
++
+ 	context.ctrlMap[&controls::Gamma] =
+ 		ControlInfo(0.1f, 10.0f, defaultGamma_);
+ 	context.ctrlMap[&controls::Contrast] =
+@@ -46,6 +61,8 @@ int Adjust::init(IPAContext &context, const ValueNode &tuningData)
+ 	else if (defaultSaturation_)
+ 		LOG(IPASoftIspAdjust, Warning)
+ 			<< "Saturation requires a colour correction matrix, ignoring";
++	context.ctrlMap[&controls::Sharpness] =
++		ControlInfo(0.0f, kMaxSharpness, defaultSharpness_);
+ 
+ 	return 0;
+ }
+@@ -57,6 +74,8 @@ int Adjust::configure(IPAContext &context,
+ 	context.activeState.knobs.contrast = defaultContrast_;
+ 	context.activeState.knobs.saturation =
+ 		context.ccmEnabled ? defaultSaturation_ : std::optional<float>();
++	context.activeState.knobs.sharpness = defaultSharpness_;
++	context.activeState.sharpen.gain = 1.0;
+ 
+ 	return 0;
+ }
+@@ -83,6 +102,13 @@ void Adjust::queueRequest(typename Module::Context &context,
+ 		context.activeState.knobs.saturation = saturation;
+ 		LOG(IPASoftIspAdjust, Debug) << "Setting saturation to " << saturation.value();
+ 	}
++
++	const auto &sharpness = controls.get(controls::Sharpness);
++	if (sharpness.has_value()) {
++		context.activeState.knobs.sharpness =
++			std::clamp(sharpness.value(), 0.0f, kMaxSharpness);
++		LOG(IPASoftIspAdjust, Debug) << "Setting sharpness to " << sharpness.value();
++	}
+ }
+ 
+ void Adjust::applySaturation(Matrix<float, 3, 3> &matrix, float saturation)
+@@ -124,9 +150,14 @@ void Adjust::prepare(IPAContext &context,
+ 	params->gamma = 1.0 / context.activeState.knobs.gamma;
+ 	const float contrast = context.activeState.knobs.contrast.value_or(kDefaultContrast);
+ 	params->contrastExp = tan(std::clamp(contrast * M_PI_4, 0.0, M_PI_2 - 0.00001));
++
++	frameContext.sharpness = context.activeState.knobs.sharpness;
++	params->sharpness = frameContext.sharpness;
++	params->sharpnessThreshold = sharpnessThreshold_ *
++		std::sqrt(std::max(context.activeState.sharpen.gain, 1.0));
+ }
+ 
+-void Adjust::process([[maybe_unused]] IPAContext &context,
++void Adjust::process(IPAContext &context,
+ 		     [[maybe_unused]] const uint32_t frame,
+ 		     IPAFrameContext &frameContext,
+ 		     [[maybe_unused]] const SwIspStats *stats,
+@@ -140,6 +171,12 @@ void Adjust::process([[maybe_unused]] IPAContext &context,
+ 
+ 	const auto &saturation = frameContext.saturation;
+ 	metadata.set(controls::Saturation, saturation.value_or(kDefaultSaturation));
++
++	metadata.set(controls::Sharpness, frameContext.sharpness);
++
++	/* The noise, hence the sharpening coring threshold, scales with gain. */
++	if (frameContext.sensor.gain > 0.0)
++		context.activeState.sharpen.gain = frameContext.sensor.gain;
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Adjust, "Adjust")
+diff --git a/src/ipa/softisp/algorithms/adjust.h b/src/ipa/softisp/algorithms/adjust.h
+index 74c270ee..36aff7ca 100644
+--- a/src/ipa/softisp/algorithms/adjust.h
++++ b/src/ipa/softisp/algorithms/adjust.h
+@@ -49,6 +49,8 @@ private:
+ 	float defaultGamma_ = kDefaultGamma;
+ 	std::optional<float> defaultContrast_;
+ 	std::optional<float> defaultSaturation_;
++	float defaultSharpness_ = 0.0f;
++	float sharpnessThreshold_ = 0.0f;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/ipa/softisp/ipa_context.h b/src/ipa/softisp/ipa_context.h
+index abc6167b..0d766510 100644
+--- a/src/ipa/softisp/ipa_context.h
++++ b/src/ipa/softisp/ipa_context.h
+@@ -55,8 +55,14 @@ struct IPAActiveState {
+ 		/* 0..2 range, 1.0 = normal */
+ 		std::optional<float> contrast;
+ 		std::optional<float> saturation;
++		float sharpness;
+ 	} knobs;
+ 
++	struct {
++		/* Analogue gain of the last frame with statistics */
++		double gain;
++	} sharpen;
++
+ 	ipa::lsc::ActiveState lsc;
+ 
+ 	struct {
+@@ -77,6 +83,7 @@ struct IPAFrameContext : public FrameContext {
+ 	float gamma;
+ 	std::optional<float> contrast;
+ 	std::optional<float> saturation;
++	float sharpness;
+ 	ipa::lsc::FrameContext lsc;
+ };
+ 
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+index 7e96d1cc..b0d25009 100644
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -171,6 +171,8 @@ int IPASoftIsp::init(const IPASettings &settings,
+ 		params_->blackLevel = { { 0.0, 0.0, 0.0 } };
+ 		params_->gamma = 1.0 / algorithms::kDefaultGamma;
+ 		params_->contrastExp = 1.0;
++		params_->sharpness = 0.0;
++		params_->sharpnessThreshold = 0.0;
+ 		params_->gains = { { 1.0, 1.0, 1.0 } };
+ 		params_->lscLutVersion = 0;
+ 		params_->lscLut = DebayerParams::identityLscLut;
+-- 
+2.56.1
+

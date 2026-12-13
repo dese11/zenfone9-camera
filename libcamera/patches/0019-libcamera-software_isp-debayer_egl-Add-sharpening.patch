@@ -1,0 +1,300 @@
+From 1ddddad691e7989cce66b3eae6e5a9c24876a8bd Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:14:46 -0600
+Subject: [PATCH 19/39] libcamera: software_isp: debayer_egl: Add sharpening
+
+The GPU debayer output is soft: it decimates the sensor image with a
+bilinear demosaic and no detail enhancement.
+
+Add an unsharp mask to both Bayer shaders. A luminance estimate is
+taken as the mean of a 2x2 Bayer quad, at the centre and at one output
+pixel to the north, south, east and west. The difference is converted
+to the white-balanced, lens shading corrected scale and added as a
+neutral detail before the colour correction matrix. A coring threshold,
+proportional to the square root of the signal to follow the shot noise,
+keeps flat areas from getting noisier, and the detail is limited to half
+the local signal to avoid dark halos.
+
+The strength and threshold come from new DebayerParams fields. A
+strength of 0, the default, skips the code path and keeps the output
+bit-identical to the previous one. The CPU debayer ignores them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ .../internal/software_isp/debayer_params.h    |  2 +
+ src/libcamera/shaders/bayer_1x_packed.frag    | 57 +++++++++++++++
+ src/libcamera/shaders/bayer_unpacked.frag     | 69 +++++++++++++++++++
+ src/libcamera/software_isp/debayer.cpp        | 13 ++++
+ src/libcamera/software_isp/debayer_egl.cpp    | 14 ++++
+ src/libcamera/software_isp/debayer_egl.h      |  5 ++
+ 6 files changed, 160 insertions(+)
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 300c3f2d..562f13f0 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -25,6 +25,8 @@ struct DebayerParams {
+ 	RGB<double> blackLevel = RGB<double>({ 0.0, 0.0, 0.0 });
+ 	float gamma = 1.0;
+ 	float contrastExp = 1.0;
++	float sharpness = 0.0;
++	float sharpnessThreshold = 0.0;
+ 	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
+ 
+ 	/**
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index e6133407..3b19df98 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -71,6 +71,15 @@ uniform vec3 blacklevel;
+ uniform float gamma;
+ uniform float contrastExp;
+ 
++/*
++ * Sharpening: unsharp mask on a luminance estimate built from 2x2 Bayer
++ * quads, with neighbours one output pixel away (sharpness_step RAW pixels).
++ * sharpness = 0 disables it.
++ */
++uniform float sharpness;
++uniform float sharpness_threshold;
++uniform float sharpness_step;
++
+ #if defined(APPLY_LSC)
+ uniform sampler2D lsc_tex;
+ #endif
+@@ -84,6 +93,39 @@ float apply_contrast(float value)
+ 		return 1.0 - 0.5 * pow((1.0 - value) / 0.5, contrastExp);
+ }
+ 
++/* Fetch the 8 MS bits of the RAW pixel at integer coordinates p */
++float raw_pixel(vec2 p)
++{
++	return texture2D(tex_y, vec2(floor(BPP * p.x + 0.02), p.y) * tex_step).r;
++}
++
++/* Mean of the 2x2 quad at p, (R + 2G + B) / 4 whatever the Bayer phase */
++float raw_quad(vec2 p)
++{
++	p = clamp(p, vec2(0.0), tex_size - 2.0);
++	return 0.25 * (raw_pixel(p) + raw_pixel(p + vec2(1.0, 0.0)) +
++		       raw_pixel(p + vec2(0.0, 1.0)) + raw_pixel(p + vec2(1.0, 1.0)));
++}
++
++/*
++ * Add the high-pass of the quad luminance, as a neutral detail in the
++ * white-balanced space. qc and qn are the centre and neighbour quad means,
++ * gain the LSC gain at this position. The detail is cored by a threshold
++ * that follows the shot noise and limited to avoid dark halos.
++ */
++vec3 apply_sharpen(vec3 rgb, float qc, float qn, float gain)
++{
++	float k = 4.0 / (1.0 / awb.r + 2.0 / awb.g + 1.0 / awb.b) *
++		  gain / (1.0 - blacklevel.g);
++	float base = max(qc - blacklevel.g, 0.0) * k;
++	float d = (qc - qn) * k;
++
++	d = sign(d) * max(abs(d) - sharpness_threshold * sqrt(base), 0.0);
++	d = clamp(sharpness * d, -0.5 * base, 0.5 * base);
++
++	return clamp(rgb + d, vec3(0.0), vec3(1.0));
++}
++
+ void main(void)
+ {
+ 	vec3 rgb;
+@@ -247,6 +289,21 @@ void main(void)
+ 	/* Apply AWB gains, and saturate each channel at sensor range */
+ 	rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));
+ 
++	if (sharpness > 0.0) {
++		float s = floor(sharpness_step + 0.5);
++		float qc = raw_quad(center_pixel);
++		float qn = 0.25 * (raw_quad(center_pixel + vec2(s, 0.0)) +
++				   raw_quad(center_pixel - vec2(s, 0.0)) +
++				   raw_quad(center_pixel + vec2(0.0, s)) +
++				   raw_quad(center_pixel - vec2(0.0, s)));
++#if defined(APPLY_LSC)
++		float gain = texture2D(lsc_tex, textureOut).g * 4.0;
++#else
++		float gain = 1.0;
++#endif
++		rgb = apply_sharpen(rgb, qc, qn, gain);
++	}
++
+ 	/* Colour Correction Matrix */
+ 	rgb = ccm * rgb;
+ 
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index be2f89dd..40f6efc8 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -30,10 +30,64 @@ uniform vec3            blacklevel;
+ uniform float           gamma;
+ uniform float           contrastExp;
+ 
++/*
++ * Sharpening: unsharp mask on a luminance estimate built from 2x2 Bayer
++ * quads, with neighbours one output pixel away (sharpness_step RAW pixels).
++ * sharpness = 0 disables it.
++ */
++uniform float           sharpness;
++uniform float           sharpness_threshold;
++uniform float           sharpness_step;
++uniform vec2            tex_step;
++uniform float           stride_factor;
++
+ #if defined(APPLY_LSC)
+ uniform sampler2D lsc_tex;
+ #endif
+ 
++#if defined(RAW10P)
++#define raw_value(p) (p.r / 4.0 + p.g * 64.0)
++#elif defined(RAW12P)
++#define raw_value(p) (p.r / 16.0 + p.g * 16.0)
++#else
++#define raw_value(p) (p.r)
++#endif
++
++/* RAW value at an offset of o pixels from the texture coordinates c */
++float raw_pixel(vec2 c, vec2 o)
++{
++    vec2 t = clamp(c + o * tex_step, vec2(0.0),
++                   vec2(stride_factor, 1.0) - tex_step);
++    return raw_value(texture2D(tex_y, t));
++}
++
++/* Mean of the 2x2 quad at offset o, (R + 2G + B) / 4 whatever the phase */
++float raw_quad(vec2 c, vec2 o)
++{
++    return 0.25 * (raw_pixel(c, o) + raw_pixel(c, o + vec2(1.0, 0.0)) +
++                   raw_pixel(c, o + vec2(0.0, 1.0)) +
++                   raw_pixel(c, o + vec2(1.0, 1.0)));
++}
++
++/*
++ * Add the high-pass of the quad luminance, as a neutral detail in the
++ * white-balanced space. qc and qn are the centre and neighbour quad means,
++ * gain the LSC gain at this position. The detail is cored by a threshold
++ * that follows the shot noise and limited to avoid dark halos.
++ */
++vec3 apply_sharpen(vec3 rgb, float qc, float qn, float gain)
++{
++    float k = 4.0 / (1.0 / awb.r + 2.0 / awb.g + 1.0 / awb.b) *
++              gain / (1.0 - blacklevel.g);
++    float base = max(qc - blacklevel.g, 0.0) * k;
++    float d = (qc - qn) * k;
++
++    d = sign(d) * max(abs(d) - sharpness_threshold * sqrt(base), 0.0);
++    d = clamp(sharpness * d, -0.5 * base, 0.5 * base);
++
++    return clamp(rgb + d, vec3(0.0), vec3(1.0));
++}
++
+ float apply_contrast(float value)
+ {
+     // Apply simple S-curve
+@@ -147,6 +201,21 @@ void main(void) {
+     /* Apply AWB gains, and saturate each channel at sensor range */
+     rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));
+ 
++    if (sharpness > 0.0) {
++        float s = floor(sharpness_step + 0.5);
++        float qc = raw_quad(center.xy, vec2(0.0));
++        float qn = 0.25 * (raw_quad(center.xy, vec2(s, 0.0)) +
++                           raw_quad(center.xy, vec2(-s, 0.0)) +
++                           raw_quad(center.xy, vec2(0.0, s)) +
++                           raw_quad(center.xy, vec2(0.0, -s)));
++#if defined(APPLY_LSC)
++        float gain = texture2D(lsc_tex, center.xy).g * 4.0;
++#else
++        float gain = 1.0;
++#endif
++        rgb = apply_sharpen(rgb, qc, qn, gain);
++    }
++
+     /* Colour Correction Matrix */
+     rgb = ccm * rgb;
+ 
+diff --git a/src/libcamera/software_isp/debayer.cpp b/src/libcamera/software_isp/debayer.cpp
+index 4f665900..7add39b5 100644
+--- a/src/libcamera/software_isp/debayer.cpp
++++ b/src/libcamera/software_isp/debayer.cpp
+@@ -43,6 +43,19 @@ namespace libcamera {
+  * \brief Contrast value to be used as an exponent
+  */
+ 
++/**
++ * \var DebayerParams::sharpness
++ * \brief Strength of the sharpening, 0.0 disables it
++ *
++ * Only the GPU debayer implements sharpening.
++ */
++
++/**
++ * \var DebayerParams::sharpnessThreshold
++ * \brief Sharpening coring threshold, scaled by the square root of the
++ * signal level
++ */
++
+ /**
+  * \var DebayerParams::kLscGridSize
+  * \brief Number of lens shading grid areas in one direction
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 3a90375f..ba3d9cef 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -108,6 +108,9 @@ int DebayerEGL::getShaderVariableLocations(void)
+ 	blackLevelUniformDataIn_ = glGetUniformLocation(programId_, "blacklevel");
+ 	gammaUniformDataIn_ = glGetUniformLocation(programId_, "gamma");
+ 	contrastExpUniformDataIn_ = glGetUniformLocation(programId_, "contrastExp");
++	sharpnessUniformDataIn_ = glGetUniformLocation(programId_, "sharpness");
++	sharpnessThresholdUniformDataIn_ = glGetUniformLocation(programId_, "sharpness_threshold");
++	sharpnessStepUniformDataIn_ = glGetUniformLocation(programId_, "sharpness_step");
+ 
+ 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
+ 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
+@@ -458,6 +461,9 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	glUniform1f(textureUniformStrideFactor_, Stride);
+ 	glUniformMatrix4fv(textureUniformProjMatrix_, 1, GL_FALSE, projMatrix);
+ 
++	/* RAW pixels between two adjacent output pixels, for sharpening. */
++	glUniform1f(sharpnessStepUniformDataIn_, 1.0f / scale);
++
+ 	LOG(Debayer, Debug) << "vertexIn " << attributeVertex_ << " textureIn " << attributeTexture_
+ 			    << " tex_y " << textureUniformBayerDataIn_
+ 			    << " tex_step " << textureUniformStep_
+@@ -508,6 +514,14 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	glUniform1f(contrastExpUniformDataIn_, params.contrastExp);
+ 	LOG(Debayer, Debug) << " contrastExpUniformDataIn_ " << contrastExpUniformDataIn_ << " data " << params.contrastExp;
+ 
++	/*
++	 * Sharpening
++	 */
++	glUniform1f(sharpnessUniformDataIn_, params.sharpness);
++	glUniform1f(sharpnessThresholdUniformDataIn_, params.sharpnessThreshold);
++	LOG(Debayer, Debug) << " sharpness " << params.sharpness
++			    << " threshold " << params.sharpnessThreshold;
++
+ 	return;
+ }
+ 
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index cbbc6a45..004d416a 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -119,6 +119,11 @@ private:
+ 	/* Contrast */
+ 	GLint contrastExpUniformDataIn_;
+ 
++	/* Sharpening */
++	GLint sharpnessUniformDataIn_;
++	GLint sharpnessThresholdUniformDataIn_;
++	GLint sharpnessStepUniformDataIn_;
++
+ 	Size nativeOutputSize_;
+ 	Rectangle window_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+-- 
+2.56.1
+

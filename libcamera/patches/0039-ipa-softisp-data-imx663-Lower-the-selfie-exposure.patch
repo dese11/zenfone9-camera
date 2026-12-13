@@ -1,0 +1,41 @@
+From 8edaf5202365ba6235ad2b62b8ab5c0d7e7b7aa4 Mon Sep 17 00:00:00 2001
+From: dese11 <15236689+dese11@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 01:31:06 -0600
+Subject: [PATCH 39/39] ipa: softisp: data: imx663: Lower the selfie exposure
+
+On the phone, with the ceiling lamp in view, the round 6 exposure gave
+the ceiling a mean of 148/255, brighter than the Pixel reference. Lower
+the luminance target from 0.14 to 0.12 and the upper constraint of the
+90-98 % band from 0.38 to 0.32, about 0.3 EV.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: dese11 <15236689+dese11@users.noreply.github.com>
+---
+ src/ipa/softisp/data/imx663.yaml | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/ipa/softisp/data/imx663.yaml b/src/ipa/softisp/data/imx663.yaml
+index 28c2c4ec..5122bdf1 100644
+--- a/src/ipa/softisp/data/imx663.yaml
++++ b/src/ipa/softisp/data/imx663.yaml
+@@ -150,7 +150,9 @@ algorithms:
+   - Agc:
+       # T22 round 6: 0.14 (0.18 / 1.3), the flat-field LSC table raises the
+       # centre-weighted output brightness 1.3x for the same exposure.
+-      relativeLuminanceTarget: 0.14
++      # Lowered to 0.12 after the round-6 phone check: the ceiling came out
++      # brighter than the Pixel reference (mean 148 of 255).
++      relativeLuminanceTarget: 0.12
+       # Driver integration margin (IMX663_EXPOSURE_MARGIN).
+       exposureMargin: 8
+       # Preview without FrameDurationLimits: at most 50 ms (20 fps), then gain.
+@@ -168,5 +170,5 @@ algorithms:
+           upper:
+             qLo: 0.9
+             qHi: 0.98
+-            yTarget: 0.38
++            yTarget: 0.32
+ ...
+-- 
+2.56.1
+
